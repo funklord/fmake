@@ -715,6 +715,7 @@ that had been green about nothing for five commits ·
 [663. A submodule inside an excluded directory is not fetched](#663-a-submodule-inside-an-excluded-directory-is-not-fetched)
 [664. What a dry run of a large tree costs](#664-what-a-dry-run-of-a-large-tree-costs)
 [665. The README's pictures](#665-the-readmes-pictures)
+[666. An example is the tree's to call software or a lesson](#666-an-example-is-the-trees-to-call-software-or-a-lesson)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -2971,17 +2972,9 @@ rather than code, and one lesson about testing.
   wherever one Qt is installed, which is why the suite has always passed
   elsewhere -- and why the case that closed it skips there rather than
   reporting a pass it did not earn.
-- **Are examples software, for a bare run? (2026-12-12, the holder's.)**
-  The holder's rule of 2026-10-29 (build-and-commit.md, *A bare `make`
-  builds the software*) gives an example application a target of its
-  own, out of a bare build. fmake already recognises examples
-  (`looks_like_an_example`, section 296) and only declines to install
-  them: they are built so they cannot rot, and the README says so. Taking
-  them out of the bare run is one line beside section 661's key, and it
-  changes every tree that has an `example/`, so it is not done in
-  passing. Blocks: nothing else. Best guess: follow the rule, and keep
-  the not-rotting by `fmake examples` in `make check`. Whose: the
-  holder's, since it is a global rule against this document.
+- ~~**Are examples software, for a bare run?**~~ **Settled 2026-12-12 by
+  the holder; see section 666.** It depends on the software, so the tree
+  says which, and `default = false` is how it says *only for learning*.
 - **The suite cannot be run by a session in this account (2026-11-23).**
   A privacy plugin refuses to execute the suite, which carries the
   holder's address in its copyright line beside reverse-domain fixture
@@ -50580,3 +50573,31 @@ The output is byte-stable between runs of one fmake. The link set's
 header names the object directory, whose hash follows fmake's identity,
 so a regenerated picture differs after an fmake change even where
 nothing visible did. Regenerate when the output changes visibly.
+
+## 666. An example is the tree's to call software or a lesson
+
+The open question in section 15, answered by the holder on 2026-12-12
+(inbox 20261212T1350Z; build-and-commit.md, *A bare `make` builds the
+software*, 7b7d9d5): *"If the examples are part of normal using the
+software or packing it then yes fmake, if they are only for learning
+then no. It really depends on the software."* The tree decides and says
+which in its `project.md`, and make and fmake build the same set.
+
+**fmake's guess stays as it was.** A program under an example directory
+is built and not installed (section 296). Either default is allowed if a
+tree can say the other, and this one changes nobody's build: ossacli's
+Makefile builds `example/health_summary.c` by default so it cannot rot,
+and a guess that dropped it would make fmake and make disagree in that
+tree until it noticed. A tree whose examples are only for learning says
+`default = false` (section 661). One that ships them says `@install yes`
+or `install = true`.
+
+**The note now names both answers.** The line a bare run prints for a
+guessed example ended at `@install yes ships it`. It now adds that
+`default = false` keeps a learning example out of a bare run, so a tree
+meeting the guess learns both of its words where it is looking. Case
+`an_example_is_built_and_not_installed` asserts the new half.
+
+**Rejected:** a bare run that leaves guessed examples out. It is the
+holder's first reading, and it would change what ossacli and qtty build
+without either saying so.

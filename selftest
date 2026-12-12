@@ -24845,7 +24845,8 @@ def an_example_directory_is_not_shipped_and_says_so(t):
 	      "an example is built -- not shipping it is not a reason to stop "
 	      "compiling it, which is the whole point of the convention")
 	check("demo is built and not installed" in out
-	      and "@install yes ships it" in out,
+	      and "@install yes ships it" in out
+	      and "default = false" in out,
 	      f"the build does not say it declined to install the example, so "
 	      f"the guess is invisible to anybody not running --explain: {out}")
 

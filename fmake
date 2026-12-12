@@ -21384,8 +21384,14 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		           and not t.test and t.kind != "module"]
 		_ghead, _grest = capped(guessed, 3)
 		for t in _ghead:
+			# Both of the tree's answers, since which kind an example is
+			# depends on the software (holder, 2026-12-12): one using or
+			# packaging needs is shipped, one only for learning is left
+			# out of the bare run (section 666).
 			note(f"{t.filename} is built and not installed: "
-			     f"{t.install_why}, and @install yes ships it")
+			     f"{t.install_why}, and @install yes ships it; if it is "
+			     f"only for learning, default = false in {CONF_FILE} "
+			     f"keeps it out of a bare run")
 		if _grest:
 			note(f"... and {_grest} more built and not installed "
 			     f"(-v for all)")
