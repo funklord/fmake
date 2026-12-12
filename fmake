@@ -2279,8 +2279,11 @@ def load_dir_confs(root):
 		if CONF_FILE not in filenames:
 			continue
 		rel = os.path.relpath(dirpath, root)
+		# The root file's `[directory]' is read too, under "" -- every
+		# file of the tree (section 670). Its other sections are
+		# `load_conf's.
 		if rel == ".":
-			continue                  # the root file is `load_conf's
+			rel = ""
 		path = os.path.join(dirpath, CONF_FILE)
 		try:
 			with open(path, "rb") as fh:
@@ -2292,7 +2295,7 @@ def load_dir_confs(root):
 		section = data.get(CONF_DIR_SECTION)
 		if section is None:
 			continue
-		where = os.path.join(rel, CONF_FILE)
+		where = os.path.join(rel, CONF_FILE) if rel else CONF_FILE
 		if not isinstance(section, dict):
 			die(f"{where}: [directory] must be a table")
 		problems = []
@@ -2336,7 +2339,8 @@ def dir_flags_for(rel, dir_confs):
 		return []
 	parts = rel.replace(os.sep, "/").split("/")[:-1]
 	std, out = None, []
-	for depth in range(len(parts)):
+	# depth 0 is the root file's `[directory]', keyed "" (section 670).
+	for depth in range(-1, len(parts)):
 		section = dir_confs.get("/".join(parts[: depth + 1]))
 		if not section:
 			continue
@@ -2353,6 +2357,10 @@ def load_conf(root):
 	if not os.path.isfile(path):
 		return {}
 	data = _read_conf_file(root, CONF_FILE, ())
+	# `[directory]' is `load_dir_confs's to read, in this file as in any
+	# other: it is not a section of the project's configuration.
+	for section in CONF_DIR_SECTIONS:
+		data.pop(section, None)
 	_check_needs(data)
 	# After validation, so a malformed file is reported as malformed rather
 	# than as an unreadable $file() inside it.
@@ -2448,12 +2456,12 @@ def _validate_conf(data, shown):
 			#
 			# Same shape as the `.fmake'-is-a-file message: one handler,
 			# several causes, and advice that fits only one of them.
+			# Legal in the root too since section 670, meaning every file
+			# of this tree -- which matters when the tree is vendored, as
+			# then its root file is a subdirectory's and its [project] is
+			# inert. Its keys are checked where it is read, by
+			# `load_dir_confs'.
 			if section in CONF_DIR_SECTIONS:
-				problems.append(
-				    f"{shown}: [{section}] is read from a "
-				    f"subdirectory's {CONF_FILE}, not the root one -- it "
-				    f"carries a fact about the files below it. "
-				    f"[project] is where a flag for the whole tree goes")
 				continue
 			problems.append(f"{shown}: unknown section [{section}] "
 			                f"(expected one of: "
@@ -6436,6 +6444,12 @@ def feature_list():
 		keys = (set(spec) - {"*"}) | set(spec.get("*") or ())
 		for key in sorted(keys):
 			out.append(f"config {section}.{key}")
+	# `[directory]' is outside CONF_SCHEMA, so the loop above never listed
+	# it. Listed from the copy that accepts it in the root file too
+	# (section 670), which makes `config directory.defines' the line a
+	# vendored library can ask for before writing one there.
+	for key in sorted(CONF_DIR_KEYS):
+		out.append(f"config {CONF_DIR_SECTION}.{key}")
 	out.append(f"* {len(out)} feature(s)")
 	return "\n".join(out) + "\n"
 
@@ -15876,7 +15890,7 @@ def explain(t, cl, cfg, incflags, outdir, all_units, root, other_roots=(),
 		applied = {}
 		for u in cl.link:
 			parts = u.rel.replace(os.sep, "/").split("/")[:-1]
-			for depth in range(len(parts)):
+			for depth in range(-1, len(parts)):
 				key = "/".join(parts[: depth + 1])
 				if key in dir_confs:
 					applied.setdefault(key, dir_confs[key])
@@ -17216,9 +17230,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# root. Loaded once; `dir_flags_for' picks the chain for each unit.
 	dir_confs = load_dir_confs(root)
 	if dir_confs and VERBOSE:
-		note(f"[directory] in {len(dir_confs)} subdirector"
+		note(f"[directory] in {len(dir_confs)} director"
 		     + ("y" if len(dir_confs) == 1 else "ies") + ": "
-		     + ", ".join(sorted(dir_confs)))
+		     + ", ".join(k or "." for k in sorted(dir_confs)))
 	proj = Project(root, srcs, hdrs, scans,
 	               owns=lambda n: toolchain_owns_header(cfg, n),
 	               excluded=exclude_pattern,

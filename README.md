@@ -806,6 +806,18 @@ from the outer directory inwards. Every other section of a non-root file
 is ignored, which is what keeps a vendored project's own root `fmake.toml`
 from reaching the build that vendors it.
 
+**`[directory]` in the root file is for flags your sources need wherever
+they are built.** In your own build it applies to every file, as
+`[project]` would; when another tree vendors yours it still applies to
+your files, where your `[project]` does not. A library whose code is
+switched on by defines puts them here, so a program that vendors it
+compiles it the way it is meant to be compiled:
+
+```toml
+[directory]                     # in the library's own root fmake.toml
+defines = ["LIB_LOG_ON", "LIB_FILE_STORE_ON"]
+```
+
 **`cc` is a program, not a command line.** A toolchain that targets by flag
 rather than by name — clang's `--target`, and any unprefixed cross compiler
 — puts the flag in `[project] cflags`, which reaches the compile and the

@@ -12054,62 +12054,82 @@ def explain_says_which_directory_file_a_flag_came_from(t):
 
 
 @case
-def a_directory_section_in_the_root_says_it_belongs_lower(t):
-	"""`[directory]` in the root fmake.toml said the section was unknown.
+def a_directory_section_in_the_root_reaches_the_tree_and_where_it_is_vendored(t):
+	"""Section 670: `[directory]` in a root fmake.toml is legal, for every file.
 
-	The root validator refuses anything outside `CONF_SCHEMA`, and
-	`[directory]` is deliberately outside it -- it is read from a
-	subdirectory's file by `load_dir_confs`. So the generic refusal fired,
-	and what it says is that the section does not exist, beside a list of
-	sections that excludes it.
+	A vendored project's `[project]` is inert in the tree that vendors it
+	(section 548), so a library whose code is switched on by defines had
+	nowhere to say so that reached a consumer: `[directory]` in its root
+	file was refused by its own build (section 556's message). fuzznet is
+	the measured case -- its daemon's types sit under `FZN_LOG_PACK_ON`,
+	stated in its `[project]`, so raidcfgd and fuzzypickles compiled
+	`fuzznet/node/daemon.c` without it and failed.
 
-	That is the wrong sentence for the likeliest reader: somebody who found
-	`[directory]` in the README and wrote it into the file they already
-	have. Told it is unknown, the only conclusion available is that their
-	fmake is too old to know it -- which is section 553's question, *which
-	fmake am I running*, manufactured by a diagnostic rather than by a
-	stale install.
+	Three things, each by building: the root `[directory]` reaches a file
+	in a subdirectory of its own tree; the same file, as a vendored
+	project's root config, reaches that project's files from the consumer
+	while its `[project]` stays inert; and that project still builds on
+	its own with the section in its root. The control from section 556
+	stays: a section that does not exist is still called unknown."""
+	t.write("main.c", "int sub_f(void);\nint lib_f(void);\n"
+	        "int main(void){ return sub_f() + lib_f(); }\n")
+	t.write("sub/sub.c", "int sub_f(void){\n#ifdef FROM_ROOT\n\treturn 1;\n"
+	        "#else\n\treturn 0;\n#endif\n}\n")
+	# 10 from its [directory], 100 from its [project]: the consumer must
+	# see 10 alone, the library's own build both.
+	t.write("lib/src/lib.c", "int lib_f(void){\n\tint v = 0;\n"
+	        "#ifdef LIB_ON\n\tv += 10;\n#endif\n"
+	        "#ifdef LIB_PROJECT_LEAKED\n\tv += 100;\n#endif\n"
+	        "\treturn v;\n}\n")
+	t.write("lib/main.c", "int lib_f(void);\nint main(void){ return lib_f(); }\n")
+	t.write("fmake.toml", '[directory]\ndefines = ["FROM_ROOT"]\n')
+	t.write("lib/fmake.toml",
+	        '[project]\ndefines = ["LIB_PROJECT_LEAKED"]\n\n'
+	        '[directory]\ndefines = ["LIB_ON"]\n')
 
-	Same shape as `a_file_where_the_state_directory_goes_says_so`: one
-	handler, several causes, and advice that fits only one of them.
-
-	The second half is the control. A special case for one name must not
-	become a special case for every name -- a genuinely unknown section
-	still has to be told it is unknown, and get the list."""
-	t.write("main.c", "int sub_f(void);\nint main(void){ return sub_f(); }\n")
-	t.write("sub/sub.c", "int sub_f(void){ return 0; }\n")
-	t.write("fmake.toml", '[directory]\ncflags = ["-DFROM_ROOT=1"]\n')
-
-	r = t.fmake()
+	r = t.fmake(os.path.basename(t.dir))
 	out = r.stdout + r.stderr
-	check(r.returncode != 0, f"a root [directory] was accepted: {out}")
-	check("subdirector" in out,
-	      f"the refusal does not say where the section is read from: {out}")
-	check("[project]" in out,
-	      f"the refusal names no remedy for a whole-tree flag: {out}")
-	check("unknown section" not in out,
-	      f"the refusal still says the section does not exist, which is the "
-	      f"sentence that sends a reader to check their fmake version: "
-	      f"{out}")
+	check(r.returncode == 0, f"a root [directory] was not accepted: {out}")
+	got = t.run(os.path.basename(t.dir))
+	check(got.returncode == 11,
+	      f"exit {got.returncode}: 1 is the root [directory] reaching "
+	      f"sub/, 10 the vendored one reaching lib/src, 100 the vendored "
+	      f"[project] leaking -- want 11")
 
-	# The control: an actually unknown section keeps the generic message,
-	# so the carve-out above cannot grow into "every refusal claims the
-	# section belongs somewhere else".
+	# The vendored project's own build, with the section in its root file:
+	# what section 556 refused, and what fuzznet needs to be able to write.
+	sub = os.path.join(t.dir, "lib")
+	r = subprocess.run([FMAKE, "-C", sub], capture_output=True, text=True)
+	check(r.returncode == 0,
+	      f"the library's own build refuses [directory] in its root: "
+	      f"{r.stdout}{r.stderr}")
+	got = subprocess.run([os.path.join(sub, "lib")])
+	check(got.returncode == 110,
+	      f"the library's own build did not apply both its sections: "
+	      f"exit {got.returncode}, want 110")
+
+	# The control: an actually unknown section keeps the generic message.
 	t.write("fmake.toml", '[nosuchthing]\ncflags = ["-DX=1"]\n')
 	r = t.fmake()
 	out = r.stdout + r.stderr
 	check(r.returncode != 0, f"an unknown section was accepted: {out}")
 	check("unknown section [nosuchthing]" in out,
 	      f"an unknown section is no longer called unknown: {out}")
-	check("subdirector" not in out,
-	      f"an unknown section is told it belongs in a subdirectory: {out}")
 
-	# And the form that is legal still works, so the refusal above is about
-	# where the section is and not about the section.
-	os.remove(os.path.join(t.dir, "fmake.toml"))
-	t.write("sub/fmake.toml", '[directory]\ncflags = ["-DFROM_SUB=1"]\n')
-	check(t.fmake().returncode == 0,
-	      "a subdirectory [directory] stopped working")
+	# A library can ask before writing one: `--features' names the
+	# section's keys from the copy that accepts it in a root file.
+	feats = subprocess.run([FMAKE, "--features"], capture_output=True,
+	                       text=True).stdout.splitlines()
+	check("config directory.defines" in feats,
+	      "--features does not name [directory]'s keys, so a vendored "
+	      "library cannot ask whether a root [directory] is understood")
+
+	# And a root [directory] is held to its keys like any other.
+	t.write("fmake.toml", '[directory]\nbogus = 1\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "unknown key 'bogus'" in out,
+	      f"a root [directory] with an unknown key was accepted: {out}")
 
 
 @case

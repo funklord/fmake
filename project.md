@@ -719,6 +719,7 @@ that had been green about nothing for five commits ·
 [667. A source proposed through an include the preprocessor never opened](#667-a-source-proposed-through-an-include-the-preprocessor-never-opened)
 [668. Tests sharing a name in per-module test directories](#668-tests-sharing-a-name-in-per-module-test-directories)
 [669. The content hash on a line of its own](#669-the-content-hash-on-a-line-of-its-own)
+[670. A library's own defines, wherever it is vendored](#670-a-librarys-own-defines-wherever-it-is-vendored)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -45000,6 +45001,10 @@ cannot be checked from this machine at all.
 
 ## 556. The section that exists and was called unknown
 
+**Superseded by section 670**: `[directory]` is legal in the root file
+now, so the refusal below no longer exists. Kept for the diagnostic
+lesson, which stands.
+
 `[directory]` is read from a subdirectory's `fmake.toml` by
 `load_dir_confs`, so it is deliberately **not** in `CONF_SCHEMA` -- and
 the root validator refuses everything outside `CONF_SCHEMA` with one
@@ -50734,3 +50739,63 @@ rewrites its first line with `sed` the way installing does, and asks
 for the same hash; whole-file hashing fails it. Installed copies made
 before this read differently from every clone, so a comparison needs
 1.01-004 or later on both sides.
+
+## 670. A library's own defines, wherever it is vendored
+
+fuzzypickles and raidcfgd both vendor fuzznet and link its daemon, and
+both failed on `fuzznet/node/daemon.c`: `unknown type name
+'fzn_node_responsible_t'`, then a dozen more. The types are behind
+`#ifdef FZN_LOG_PACK_ON` and its siblings, which fuzznet states in its
+own `fmake.toml` `[project] defines` -- the change that made fuzznet
+itself build (section 668's measurement). From a consumer, fuzznet's
+root file is a subdirectory's, and section 548 made every section but
+`[directory]` of such a file inert, on purpose: honouring it wholesale
+would pull a vendored project's targets, install paths and toolchain
+into the consuming build. So the defines the daemon needs never reached
+it, and the one section that would have carried them, `[directory]`,
+was refused by fuzznet's own build in a root file (section 556).
+
+**What the aims decided.** Section 548's own sentence already wanted
+this: "a vendored project that chooses to add one gets its own files
+built with it wherever it is vendored, which is locality working". It
+stopped one level short, at the root, where a library's tree-wide
+switches live. So `[directory]` is now legal in the root file and means
+every file of the tree. In the tree's own build that is what `[project]`
+compile flags already do; where the tree is vendored it still applies
+to the tree's files, and `[project]` still does not. Precedence is
+unchanged -- the root's `[directory]` is the outermost directory level.
+
+Rejected:
+
+- **Honour a vendored root's `[project]` compile keys.** It changes what
+  seven existing trees read without any of them asking, and a project's
+  `[project]` flags include ones meant only for its own build (warnings,
+  `-Werror`, its test include paths). A library opts in by writing
+  `[directory]`; nothing changes for a tree that does not.
+- **A per-subdirectory `fmake.toml` in each of fuzznet's directories.**
+  Legal already, and wrong: the switches are tree-wide, so it would be
+  the same list in a dozen files.
+
+Measured, on scratch clones with fuzznet's `defines` moved from
+`[project]` to a root `[directory]` (fuzznet's file, edited only in the
+clone): raidcfgd at be5ed6f builds to exit 0, daemon included, where it
+failed on `daemon.c` before. fuzznet's own dry run at 9b168963 gives
+all 445 compiles the same flags in the same order either way; the raw
+output differs only in the object directory's hash. Nothing changes for
+a tree without the section: a root file that has none reads exactly as
+before.
+
+Case `a_directory_section_in_the_root_reaches_the_tree_and_where_it_is_vendored`
+replaces section 556's refusal case and keeps its control (an unknown
+section is still called unknown). It asserts by building: exit 11 from a
+root `[directory]` reaching `sub/` and a vendored one reaching its
+files with the vendored `[project]` kept out, and 110 from that library
+built on its own, both its sections applying. A root `[directory]` with
+a bad key is refused.
+
+`--features` never listed `[directory]`'s keys, being derived from
+`CONF_SCHEMA`, which the section is outside. It lists them now, and
+since that starts with the copy that accepts the section in a root
+file, `config directory.defines` is the line a library can ask for
+before writing one there. An older fmake given a root `[directory]`
+refuses it with section 556's message, which names the section.
