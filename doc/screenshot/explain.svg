@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="866" height="392" viewBox="0 0 866 392" role="img">
+<title>fmake --explain</title>
+<rect width="100%" height="100%" rx="6" fill="#1e1e1e"/>
+<g font-family="DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="14">
+<text x="16" y="30" xml:space="preserve"><tspan fill="#0dbc79" font-weight="bold">$ </tspan><tspan fill="#d4d4d4" font-weight="bold">fmake --explain</tspan></text>
+<text x="16" y="48" xml:space="preserve"><tspan fill="#d4d4d4">[1/2] </tspan><tspan fill="#3b8eea" font-weight="bold">CC </tspan><tspan fill="#d4d4d4"> lib/greet.c</tspan></text>
+<text x="16" y="66" xml:space="preserve"><tspan fill="#d4d4d4">[2/2] </tspan><tspan fill="#3b8eea" font-weight="bold">CC </tspan><tspan fill="#d4d4d4"> src/main.c</tspan></text>
+<text x="16" y="84" xml:space="preserve"><tspan fill="#d4d4d4">[1/1] </tspan><tspan fill="#3b8eea" font-weight="bold">CC </tspan><tspan fill="#d4d4d4"> lib/wobble.c</tspan></text>
+<text x="16" y="102" xml:space="preserve"><tspan fill="#d4d4d4" font-weight="bold">target</tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#d4d4d4" font-weight="bold">greet</tspan><tspan fill="#d4d4d4"> (exe)  </tspan><tspan fill="#8a8a8a">[no @target]</tspan></text>
+<text x="16" y="120" xml:space="preserve"><tspan fill="#d4d4d4">  </tspan><tspan fill="#11a8cd">kind</tspan><tspan fill="#d4d4d4">                       </tspan><tspan fill="#8a8a8a">exe: src/main.c defines main(); @kind static builds an archive instead</tspan></text>
+<text x="16" y="138" xml:space="preserve"><tspan fill="#d4d4d4">  </tspan><tspan fill="#11a8cd">include path</tspan></text>
+<text x="16" y="156" xml:space="preserve"><tspan fill="#d4d4d4">    -Ilib                           </tspan><tspan fill="#8a8a8a">greet.h in src/main.c</tspan></text>
+<text x="16" y="174" xml:space="preserve"><tspan fill="#d4d4d4">  </tspan><tspan fill="#11a8cd">link set</tspan><tspan fill="#d4d4d4">                   </tspan><tspan fill="#8a8a8a">[symbol closure from .fmake/obj/ef56f857517b/src/main.c.o]</tspan></text>
+<text x="16" y="192" xml:space="preserve"><tspan fill="#d4d4d4">    src/main.c                      </tspan><tspan fill="#8a8a8a">root: defines main()</tspan></text>
+<text x="16" y="210" xml:space="preserve"><tspan fill="#d4d4d4">    lib/greet.c                     </tspan><tspan fill="#8a8a8a">&lt;- greeting  (src/main.c)</tspan></text>
+<text x="16" y="228" xml:space="preserve"><tspan fill="#d4d4d4">    lib/wobble.c                    </tspan><tspan fill="#8a8a8a">&lt;- wobble  (src/main.c)</tspan></text>
+<text x="16" y="246" xml:space="preserve"><tspan fill="#d4d4d4">  </tspan><tspan fill="#11a8cd">libraries</tspan><tspan fill="#d4d4d4">                  </tspan><tspan fill="#8a8a8a">[from the external symbols above]</tspan></text>
+<text x="16" y="264" xml:space="preserve"><tspan fill="#d4d4d4">    -lm                             </tspan><tspan fill="#8a8a8a">sincos</tspan></text>
+<text x="16" y="282" xml:space="preserve"><tspan fill="#d4d4d4">  </tspan><tspan fill="#11a8cd">external symbols</tspan><tspan fill="#d4d4d4">           </tspan><tspan fill="#8a8a8a">[4 total, 3 in libc, 1 from the libraries above]</tspan></text>
+<text x="16" y="300" xml:space="preserve"><tspan fill="#d4d4d4">    printf                          </tspan><tspan fill="#8a8a8a">referenced by src/main.c</tspan></text>
+<text x="16" y="318" xml:space="preserve"><tspan fill="#d4d4d4">    puts                            </tspan><tspan fill="#8a8a8a">referenced by src/main.c</tspan></text>
+<text x="16" y="336" xml:space="preserve"><tspan fill="#d4d4d4">    sincos                          </tspan><tspan fill="#8a8a8a">referenced by lib/wobble.c</tspan></text>
+<text x="16" y="354" xml:space="preserve"><tspan fill="#d4d4d4">    snprintf                        </tspan><tspan fill="#8a8a8a">referenced by lib/greet.c</tspan></text>
+<text x="16" y="372" xml:space="preserve"><tspan fill="#d4d4d4">  ...</tspan></text>
+</g>
+</svg>

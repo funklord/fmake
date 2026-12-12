@@ -35,6 +35,16 @@ standalone `Makefile` or `build.ninja` with nothing in it referring back to
 fmake. It is one Python file, with no dependencies beyond the 3.11 standard
 library.
 
+![fmake building a tree with no build file: it compiles src/main.c and the
+two library sources it calls, links the program greet with -lm, and says
+lib/unused.c was not compiled because nothing reaches
+it](doc/screenshot/build.svg)
+
+![fmake --explain on the same tree: the include path it inferred, the link
+set with the symbol that pulled in each file, -lm chosen for sincos, and
+every external symbol with the file that references
+it](doc/screenshot/explain.svg)
+
 ---
 
 ## What it does that other build systems do not

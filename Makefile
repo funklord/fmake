@@ -28,6 +28,8 @@
 #   make lint          -- build it, then run lintian over it where lintian
 #                         is installed
 #   make hooks         -- install the git hooks from tool/hooks/
+#   make screenshots   -- the README's pictures, from this fmake building
+#                         a demo tree, rendered as SVG into doc/screenshot/
 #   make clean         -- remove the generated files and the package
 #   make veryclean     -- clean, plus the build directory
 #   make distclean     -- veryclean, plus stray editor files
@@ -99,7 +101,7 @@ MANDIR  = $(DESTDIR)$(PREFIX)/share/man/man1
 # covers the next rule somebody writes.
 .DELETE_ON_ERROR:
 
-.PHONY: all install uninstall check version-check install-check hooks-check deb lint clean test veryclean distclean style style-source style-tool style-docs hooks help
+.PHONY: all install uninstall check version-check install-check hooks-check deb lint clean test veryclean distclean style style-source style-tool style-docs hooks screenshots help
 
 all: fmake.1 fmake.bash
 
@@ -395,6 +397,13 @@ hooks:
 	mkdir -p "$$dir/hooks" && \
 	install -m 0755 tool/hooks/commit-msg "$$dir/hooks/commit-msg" && \
 	echo "hooks: commit-msg installed from tool/hooks/ into $$dir/hooks/"
+
+# The README's pictures: tool/screenshot.py writes a demo tree into a
+# temporary directory, builds it with this fmake under a pty so the output
+# is coloured as for a person, and renders it as SVG. Run it when the
+# output changes visibly, not per build; each file is replaced.
+screenshots:
+	$(PYTHON) tool/screenshot.py
 
 # The TARGETS block in the header is the one statement of what the targets
 # are, and `help` reads it back rather than repeating it: a list written

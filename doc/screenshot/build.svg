@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="748" height="158" viewBox="0 0 748 158" role="img">
+<title>fmake</title>
+<rect width="100%" height="100%" rx="6" fill="#1e1e1e"/>
+<g font-family="DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="14">
+<text x="16" y="30" xml:space="preserve"><tspan fill="#0dbc79" font-weight="bold">$ </tspan><tspan fill="#d4d4d4" font-weight="bold">fmake</tspan></text>
+<text x="16" y="48" xml:space="preserve"><tspan fill="#d4d4d4">[1/2] </tspan><tspan fill="#3b8eea" font-weight="bold">CC </tspan><tspan fill="#d4d4d4"> lib/greet.c</tspan></text>
+<text x="16" y="66" xml:space="preserve"><tspan fill="#d4d4d4">[2/2] </tspan><tspan fill="#3b8eea" font-weight="bold">CC </tspan><tspan fill="#d4d4d4"> src/main.c</tspan></text>
+<text x="16" y="84" xml:space="preserve"><tspan fill="#d4d4d4">[1/1] </tspan><tspan fill="#3b8eea" font-weight="bold">CC </tspan><tspan fill="#d4d4d4"> lib/wobble.c</tspan></text>
+<text x="16" y="102" xml:space="preserve"><tspan fill="#23d18b" font-weight="bold">LD </tspan><tspan fill="#d4d4d4"> </tspan><tspan fill="#d4d4d4" font-weight="bold">greet</tspan></text>
+<text x="16" y="120" xml:space="preserve"><tspan fill="#8a8a8a">  lib/unused.c not compiled: nothing reaches it (--force-link if it is needed anyway)</tspan></text>
+<text x="16" y="138" xml:space="preserve"><tspan fill="#23d18b" font-weight="bold">*</tspan><tspan fill="#d4d4d4"> built greet</tspan></text>
+</g>
+</svg>

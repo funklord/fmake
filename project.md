@@ -714,6 +714,7 @@ that had been green about nothing for five commits ·
 [662. 1.01, and a build number in a version](#662-101-and-a-build-number-in-a-version)
 [663. A submodule inside an excluded directory is not fetched](#663-a-submodule-inside-an-excluded-directory-is-not-fetched)
 [664. What a dry run of a large tree costs](#664-what-a-dry-run-of-a-large-tree-costs)
+[665. The README's pictures](#665-the-readmes-pictures)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50533,3 +50534,25 @@ The other definition patterns are anchored on a delimiter already.
 
 **Not done:** letting a dry run write the scan cache. It would make the
 second dry run fast, at the cost of the one thing `-n` promises.
+
+## 665. The README's pictures
+
+The holder asked (2026-11-26, harmonization.md *Show it*; inbox
+20261126T2151Z) for a picture in the README of software whose output is
+its face. fmake's is: what it built and why, and `--explain`'s evidence
+for each decision.
+
+`make screenshots` runs `tool/screenshot.py`. It writes a five-file demo
+tree into a temporary directory: a program, two library sources it
+reaches by symbol, one it does not, and libm by way of `sin()`. It
+builds the tree with this tree's fmake under a pty, so the output is
+coloured as for a person, and renders it as SVG into `doc/screenshot/`.
+Two scenes: the build, and `--explain` cut before its flags and compile
+lines, which are wide and repeat what the sections above them say. The
+renderer is apt-emerge's (951378d), with dim text added, since fmake
+dims its notes.
+
+The output is byte-stable between runs of one fmake. The link set's
+header names the object directory, whose hash follows fmake's identity,
+so a regenerated picture differs after an fmake change even where
+nothing visible did. Regenerate when the output changes visibly.
