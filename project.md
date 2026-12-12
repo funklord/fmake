@@ -711,6 +711,7 @@ that had been green about nothing for five commits ·
 [659. An ejected build fetches one submodule at a time](#659-an-ejected-build-fetches-one-submodule-at-a-time) ·
 [660. A dependency's other submodules are not fetched once the tree took one over](#660-a-dependencys-other-submodules-are-not-fetched-once-the-tree-took-one-over)
 [661. `default = false`: built when named, and by nothing else](#661-default--false-built-when-named-and-by-nothing-else)
+[662. 1.01, and a build number in a version](#662-101-and-a-build-number-in-a-version)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50432,3 +50433,37 @@ stages `app` alone; the ejected `all:` reads `app`, `probe:` has a rule,
 and `make probe` builds it; ninja's `default app`. With the selection
 put back to `not t.test`, the bare run builds `probe`. With the ejected
 `all` put back, it reads `app probe`.
+
+## 662. 1.01, and a build number in a version
+
+Versions are `1.02` for a release and `1.02-001` for a later installed
+build of it (holder, 2026-12-10; build-and-commit.md, *Version numbers*).
+fmake moves from 1.0 to 1.01 because section 661 is a feature a user
+would update for. The `VERSION` file, the literal in the script and
+`debian/changelog` move together, as `version-check` holds them.
+
+**`_version_tuple` reads the build number.** It compares `[project]
+needs` with this fmake. `1.00-001` split on dots gave `00-001`, a
+non-numeric part, and a non-numeric part sorts last, so an fmake at any
+build number would have met every `needs`, a later release's included.
+Now the build is a last component, and a release is build 0: 1.00 <
+1.00-001 < 1.01, as dpkg sorts them. 1.0 and 1.00 compare equal, as
+they do in dpkg. Nothing else here splits the version: the `-V` line is
+matched with `fmake (\S+)`, which takes both shapes.
+
+**`make deb`, from two messages of claude-guidelines (inbox
+20261211T0110Z, 20261211T0140Z), rehearsed in a clone of this tree:**
+- `debian/files` is removed with the debhelper stamp. Under `-nc` only
+  clean removed it, and the first package after the version moved
+  stopped at `dpkg-genchanges: cannot fstat file`.
+- The last version's packages leave `DEB_DIR` before the new ones are
+  moved in. `apt-get install ./*.deb` takes the last name, and `1.02_`
+  sorts after `1.02-015_`, so the old package would be installed.
+- The packaged program is asked `-V` and must say `VERSION`.
+  `version-check` compares three files, and passes while the binary says
+  something else.
+
+Checked: `make deb` at 1.01 over a `build/deb/` holding the 1.0 package
+built `fmake_1.01_all.deb` and left no 1.0 file. `make deb VERSION=9.99`
+stops in `version-check`. The extraction pipeline prints `1.01` from the
+package.

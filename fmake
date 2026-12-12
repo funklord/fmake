@@ -181,7 +181,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.0"
+VERSION     = "1.01"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -2044,10 +2044,20 @@ def _conf_check(table, spec, where, out):
 
 
 def _version_tuple(s):
-	"""A dotted version as a comparable tuple; non-numeric parts sort last."""
+	"""A dotted version as a comparable tuple; non-numeric parts sort last.
+
+    `1.02-015' is build 15 of release 1.02 (build-and-commit.md, *Version
+    numbers*), and sorts after 1.02 and before 1.03, as dpkg sorts it. The
+    whole `02-015' read as one non-numeric part, which sorts last, so an
+    fmake at any build number met every `needs' there is -- a later
+    release's included. A release is its own build 0.
+    """
+	release, _, build = str(s).partition("-")
 	out = []
-	for part in str(s).split("."):
+	for part in release.split("."):
 		out.append((0, int(part)) if part.isdigit() else (1, 0))
+	out.append((0, int(build)) if build.isdigit()
+	           else (0, 0) if not build else (1, 0))
 	return tuple(out)
 
 

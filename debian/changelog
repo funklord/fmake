@@ -1,3 +1,10 @@
+fmake (1.01) unstable; urgency=medium
+
+  * [target.*] default = false: a target built only when named.
+  * A version with a build number compares as dpkg compares it.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sat, 12 Dec 2026 13:43:39 +0100
+
 fmake (1.0) unstable; urgency=medium
 
   * Initial release.

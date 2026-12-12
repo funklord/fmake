@@ -252,18 +252,41 @@ version-check:
 # debian/.debhelper, debhelper's own working state, which only the skipped
 # clean emptied. Not dh_clean, which also deletes every *.orig, *.rej and
 # *~ in the tree. A from-clean package is `make clean deb'.
+#
+# And debian/files, which only clean removed: under -nc it still names
+# the last version's .buildinfo, and the first package after VERSION
+# moves stops at `dpkg-genchanges: cannot fstat file' (found by situ,
+# rehearsed here in a clone by claude-guidelines, 2026-12-11).
+#
+# The last version's packages leave DEB_DIR before the new ones arrive.
+# While the version stood still each build overwrote the last; now they
+# lie side by side, and `apt-get install ./*.deb' installs the OLD one,
+# since 1.02_ sorts after 1.02-015_. A pattern because the old number is
+# not known here: pinned to this package's name, in a directory checked
+# non-empty above.
+#
+# Last, the packaged program is asked its version. version-check compares
+# three files, and passes while the binary says something else -- which
+# three of the first five trees to change version shipped (2026-12-11).
 deb: version-check
 	@test -n "$(DEB_DIR)" || { echo "deb: DEB_DIR is empty, refusing" >&2; exit 1; }
-	rm -f debian/debhelper-build-stamp
+	rm -f debian/debhelper-build-stamp debian/files
 	rm -rf debian/.debhelper
 	dpkg-buildpackage -b -us -uc -nc
 	@mkdir -p $(DEB_DIR)
+	@rm -f $(DEB_DIR)/fmake_*_all.deb $(DEB_DIR)/fmake_*.buildinfo \
+	       $(DEB_DIR)/fmake_*.changes
 	@for f in fmake_$(VERSION)_all.deb \
 	          fmake_$(VERSION)_$(DEB_ARCH).buildinfo \
 	          fmake_$(VERSION)_$(DEB_ARCH).changes; do \
 		if [ -e "../$$f" ]; then mv -f "../$$f" $(DEB_DIR)/; fi; \
 	done
 	@test -f $(DEB) || { echo "deb: $(DEB) was not produced" >&2; exit 1; }
+	@said=$$(dpkg-deb --fsys-tarfile $(DEB) | tar -xOf - ./usr/bin/fmake \
+	         | python3 - -V | sed -n '1s/^fmake \([^ ]*\).*/\1/p'); \
+	 test "$$said" = "$(VERSION)" || { \
+		echo "deb: the packaged fmake says '$$said', VERSION says $(VERSION)" >&2; \
+		exit 1; }
 	@echo $(DEB)
 
 # Lint the package, having built it. These were the other way round: `lint`
