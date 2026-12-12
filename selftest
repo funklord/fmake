@@ -47182,6 +47182,79 @@ def a_version_one_directory_up_is_named_and_not_used(t):
 	      f"expected, so this fixture may not be reaching it: {out}")
 
 
+@case
+def a_target_kept_for_when_it_is_named(t):
+	"""Section 661: `[target.*] default = false'.
+
+    A bare run builds the software and nothing else (holder, 2026-12-12),
+    and qtty, hull and openmlx4 each had a probe or a tool beside it that
+    their Makefile keeps out of `all' and fmake built anyway: `install =
+    false' keeps a program out of the install, not the build, and `test =
+    false' made openmlx4's four helpers into programs and so into the
+    bare build. This is the key between them.
+
+    One set, read four ways: what a bare run builds is what --install
+    installs, what the ejected `all' and install name, and what ninja's
+    `default' names. A probe left in any one of them is the drift
+    `Target.plain' exists to stop -- and the ejected rule for it must
+    still exist, or naming it would have nothing to build."""
+	t.write("app.c", "int main(void){ return 0; }\n")
+	t.write("probe.c", "int main(void){ return 1; }\n")
+	t.write("fmake.toml", "[target.probe]\ndefault = false\n")
+	app = os.path.join(t.dir, "app")
+	probe = os.path.join(t.dir, "probe")
+
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"the bare build failed: {out}")
+	check(os.path.exists(app),
+	      f"the program itself was not built, so the rest proves nothing: "
+	      f"{out}")
+	check(not os.path.exists(probe),
+	      f"a bare run built a target kept for when it is named: {out}")
+	check("not built by default (probe" in out,
+	      f"the bare run does not say what it left, so the probe's absence "
+	      f"reads as fmake having lost it: {out}")
+
+	r = t.fmake("probe")
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and os.path.exists(probe),
+	      f"naming it did not build it: {out}")
+	ex = t.fmake("--explain", "probe")
+	check("default = false" in ex.stdout,
+	      f"--explain does not say why a bare run leaves it: {ex.stdout}")
+
+	stage = os.path.join(t.dir, "stage")
+	r = t.fmake("--install", "--prefix", stage)
+	check(r.returncode == 0, f"install failed: {r.stdout}{r.stderr}")
+	staged = [f for _b, _d, files in os.walk(stage) for f in files]
+	check("app" in staged,
+	      f"the program was not installed, so this would pass with install "
+	      f"broken altogether: {staged}")
+	check("probe" not in staged,
+	      f"--install shipped what a bare run does not build: {staged}")
+
+	mk = t.fmake("--eject", "make")
+	check(mk.returncode == 0, f"eject failed: {mk.stdout}{mk.stderr}")
+	all_line = [l for l in mk.stdout.splitlines() if l.startswith("all:")]
+	check(all_line and "app" in all_line[0] and "probe" not in all_line[0],
+	      f"the ejected `all' is not the bare run's set: {all_line}")
+	check("\nprobe:" in mk.stdout,
+	      "the ejected Makefile has no rule for the probe, so `make probe' "
+	      "has nothing to build")
+	rule = mk.stdout.split("\ninstall:", 1)[1].split("\n\n", 1)[0]
+	check("probe" not in rule,
+	      f"the ejected install ships what its `all' does not build: {rule}")
+
+	nj = t.fmake("--eject", "ninja")
+	check(nj.returncode == 0, f"eject failed: {nj.stdout}{nj.stderr}")
+	default = [l for l in nj.stdout.splitlines() if l.startswith("default ")]
+	check(default and "app" in default[0] and "probe" not in default[0],
+	      f"ninja's default is not the bare run's set: {default}")
+	check("build probe:" in nj.stdout,
+	      "build.ninja has no edge for the probe")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

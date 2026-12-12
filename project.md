@@ -710,6 +710,7 @@ that had been green about nothing for five commits ·
 [658. The suite on eaafd5e, and the six failures that were its own](#658-the-suite-on-eaafd5e-and-the-six-failures-that-were-its-own) ·
 [659. An ejected build fetches one submodule at a time](#659-an-ejected-build-fetches-one-submodule-at-a-time) ·
 [660. A dependency's other submodules are not fetched once the tree took one over](#660-a-dependencys-other-submodules-are-not-fetched-once-the-tree-took-one-over)
+[661. `default = false`: built when named, and by nothing else](#661-default--false-built-when-named-and-by-nothing-else)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50375,3 +50376,59 @@ empty. One file fails to compile, fuzznet's `node/daemon.c`, where
 there were seven. Ten programs are built and raidcfgd is not, as
 raidcfgd's README says.
 
+## 661. `default = false`: built when named, and by nothing else
+
+Asked by claude-guidelines (inbox 20261212T1101Z), from an audit of the
+holder's rule of 2026-12-12 that a bare build builds the software and
+nothing else (build-and-commit.md, *A bare `make` builds the software*).
+The make side of every tree was clean. fmake's was not: qtty's bare
+`fmake` built nine tools, probes and examples where its Makefile builds
+the library; hull's built `[target.nss]`, which its Makefile keeps out of
+`all`; openmlx4 had set `test = false` on four `test/` helpers to make
+them programs, which put them in the default build. `install = false`
+(section 296) keeps a program out of the install and not out of the
+build, and a test group is run by `fmake test`, so no key said *build
+this only when asked*.
+
+**The key:** `[target.NAME] default = false`. A bare run, `--install`,
+the ejected Makefile's `all` and `install`, ninja's `default`, and every
+package (deb, ebuild, apk, the release's binary tarball) leave it out.
+`fmake NAME`, `make NAME` and `ninja NAME` build it, because the ejected
+rule and edge are still written. A bare run says what it left, as it
+does for held tests. `--explain NAME` says why.
+
+**One set, one test.** `Target.plain` is *neither a test nor default =
+false*, and every site that asked `not t.test` to mean *what a bare run
+builds* asks it now. Four ways of reading one set is the drift that
+install_plan's sharing (section 296) was written against.
+
+**Installed only when built.** `fmake --install NAME` installs it,
+because `--install` installs what the run built. A plain install leaves
+it out. A tool somebody wants on every machine is software, and keeps
+the default.
+
+**Rejected:**
+- **A build group (`fmake tools` for nine targets).** The three trees
+  asking each name their targets already, and naming one is how a
+  helper is built. A group is a second vocabulary beside test groups,
+  wanted by nobody yet.
+- **An in-source `@default no`.** Every tree that asked keeps these
+  facts in fmake.toml already. A directive can follow if a tree wants
+  one, through the same `Ann` path as `@install`.
+- **Taking examples out of the bare build by the `example/` guess**
+  that already declines to install them. The holder's rule says it, but
+  it changes every tree that has examples, silently. That wants a
+  deliberate pass with the sibling sweep, not a side effect of this key.
+
+**What a program reaches is unaffected.** A `default = false` static
+library whose sources a default program uses still links into that
+program, because fmake closes over objects, not archives. Only the
+archive is left unbuilt.
+
+Case `a_target_kept_for_when_it_is_named`. The suite was not run
+(section 15). Checked by hand on the case's fixture: the bare run builds
+`app` and not `probe` and says so; `fmake probe` builds it; `--install`
+stages `app` alone; the ejected `all:` reads `app`, `probe:` has a rule,
+and `make probe` builds it; ninja's `default app`. With the selection
+put back to `not t.test`, the bare run builds `probe`. With the ejected
+`all` put back, it reads `app probe`.

@@ -699,6 +699,10 @@ sources = ["src/alpha.c", "src/shared.c"]
 install = false                 # `test = false` is a different question
                                 # under example/ this is already the default
 
+[target.screen-probe]           # built only when named: `fmake screen-probe`
+default = false                 # a bare run, --install, the ejected `all`
+                                # and every package leave it out
+
 [target.client_test]            # `fmake test` runs it with an argument
 test-args    = ["doc/schema/socket.json"]
 test-timeout = 300              # seconds; 0 removes the limit

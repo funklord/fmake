@@ -1880,6 +1880,10 @@ CONF_SCHEMA = {
         "man": L, "desktop": L, "icons": L, "metainfo": L, "aliases": L,
         "dbus": L, "udev": L, "polkit": L, "data": L, "completion": L,
         "test": B, "test-group": S, "test-args": L, "install": B,
+		# Out of a bare run: built when named, never by `fmake' alone, and
+		# so out of everything a bare run feeds -- --install, the ejected
+		# `all' and install rules, every package. Section 661.
+        "default": B,
         "test-timeout": N, "test-env": L, "test-cwd": S,
         "version": S, "version-script": S, "description": S,
     }},
@@ -15079,7 +15083,7 @@ class Target:
 	__slots__ = ("rel", "name", "kind", "ann", "conf", "members",
 	             "test_group", "test_why", "version", "description",
 	             "stem", "publishes_pc", "version_script",
-	             "installed", "install_why", "install_guess",
+	             "installed", "install_why", "install_guess", "default",
 	             "declared_libs", "declared_pkgs", "name_guess")
 
 	def __init__(self, rel, root, ann, conf=None):
@@ -15153,6 +15157,9 @@ class Target:
 		want = _ann_install(ann, rel) if rel else None
 		guessed = looks_like_an_example(rel) if rel and want is None else None
 		self.installed = True if want is None else want
+		# Built by a bare run. Only fmake.toml says otherwise: a probe or a
+		# tool beside the software, built when somebody names it.
+		self.default = True
 		self.install_why = "" if want is None else f"@install in {rel}"
 		self.install_guess = False
 		if guessed:
@@ -15191,6 +15198,8 @@ class Target:
 			self.install_why = (f"[target.*] install = "
 			                    f"{str(self.installed).lower()}")
 			self.install_guess = False
+		if "default" in section:
+			self.default = bool(section["default"])
 		if section.get("sources"):
 			self.members = list(section["sources"])
 		self.version = section.get("version") or self.version
@@ -15212,6 +15221,15 @@ class Target:
         final until fmake.toml has had its say.
         """
 		return self.kind == "exe" and self.test_group is not None
+
+	@property
+	def plain(self):
+		"""Whether a bare `fmake' builds this: neither a test nor a target
+        fmake.toml keeps for when it is named (section 661). What a bare
+        run builds is what --install installs, what an ejected `all' and
+        install name, and what a package carries -- one set, so one test.
+        """
+		return not self.test and self.default
 
 	@property
 	def filename(self):
@@ -15725,6 +15743,10 @@ def explain(t, cl, cfg, incflags, outdir, all_units, root, other_roots=(),
 		role = (f"{t.test_why}; not built by default, "
 		        f"`fmake {t.test_group}` builds and runs it")
 		print(f"  {_col(CYAN('test'), W)}{DIM(role)}")
+	elif not t.default:
+		role = (f"[target.*] default = false; not built by a bare run, "
+		        f"`fmake {t.name}` builds it")
+		print(f"  {_col(CYAN('default'), W)}{DIM(role)}")
 
 	if t.members is not None:
 		print(f"  {_col(CYAN('membership'), W)}"
@@ -17793,7 +17815,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# is how a stale binary gets tested. Naming a test outright still builds
 	# it: the rule is about what a bare `fmake` does, not about permission.
 	held = [t for t in targets if t.test]
-	wanted = [t for t in targets if not t.test]
+	wanted = [t for t in targets if t.plain]
+	# Kept for when they are named, and not tests: no group runs them.
+	optional = [t for t in targets if not t.test and not t.default]
 	groups = sorted({t.test_group for t in held})
 	for g in groups:
 		if not RE_TEST_GROUP.match(g):
@@ -17893,6 +17917,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		info(f"{n} test program{'' if n == 1 else 's'} not built by "
 		     f"default ({', '.join(sorted(t.name for t in held)[:3])}"
 		     f"{', ...' if n > 3 else ''}); {how} builds and runs them")
+	if optional and not args.targets and not args.eject:
+		n = len(optional)
+		info(f"{n} target{'' if n == 1 else 's'} not built by default "
+		     f"({', '.join(sorted(t.name for t in optional)[:3])}"
+		     f"{', ...' if n > 3 else ''}, default = false in {CONF_FILE}); "
+		     f"`fmake NAME` builds one")
 
 	# The programs this invocation left alone, named for the same reason the
 	# held tests are: so that the report below does not call their roots
@@ -17911,10 +17941,13 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# The exclusion above is unconditional either way: whether or not this
 	# line prints, a root this invocation did not ask for must not be
 	# reported as a file nothing reaches.
-	if unasked and (run_groups or asked_phony):
-		n = len(unasked)
+	# Only what a bare run would have built: telling a reader that plain
+	# `fmake' builds a default = false target would be untrue.
+	_unasked_plain = [t for t in unasked if t.default]
+	if _unasked_plain and (run_groups or asked_phony):
+		n = len(_unasked_plain)
 		info(f"{n} program{'' if n == 1 else 's'} not asked for "
-		     f"({', '.join(sorted(t.name for t in unasked)[:3])}"
+		     f"({', '.join(sorted(t.name for t in _unasked_plain)[:3])}"
 		     f"{', ...' if n > 3 else ''}); plain `fmake` builds "
 		     + ("it" if n == 1 else "them"))
 
@@ -23133,7 +23166,7 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 	for t in tests:
 		by_group.setdefault(t.test_group, []).append(t)
 	group_names = sorted(by_group)
-	names = " ".join(art(t.filename) for t in targets if not t.test)
+	names = " ".join(art(t.filename) for t in targets if t.plain)
 
 	def group_var(g):
 		return ("FM_" if fragment else "") + _mk_ident(g).upper() + "_TARGETS"
@@ -23794,7 +23827,7 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 	# well, and dh_missing refused the package for the files nothing
 	# claimed -- the ejected install disagreeing with fmake's own
 	# --install, which has always taken the held-back tests out.
-	plan = install_plan([t for t in targets if not t.test], closures, root)
+	plan = install_plan([t for t in targets if t.plain], closures, root)
 	if plan:
 		a("# ---- install " + "-" * 46)
 		a("")
@@ -24823,7 +24856,7 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 	# Same split as the Makefile: `ninja` builds the programs, `ninja test`
 	# builds and runs the test binaries. Ninja has no recipe for a phony
 	# beyond its inputs, so running them is a rule of its own.
-	plain = [t for t in targets if not t.test]
+	plain = [t for t in targets if t.plain]
 	by_group = {}
 	for t in targets:
 		if t.test:
@@ -24909,7 +24942,7 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 	# well, and dh_missing refused the package for the files nothing
 	# claimed -- the ejected install disagreeing with fmake's own
 	# --install, which has always taken the held-back tests out.
-	plan = install_plan([t for t in targets if not t.test], closures, root)
+	plan = install_plan([t for t in targets if t.plain], closures, root)
 	if plan:
 		defaults = install_dirs(conf, prefix)
 		# Where this install's record goes, for the uninstall rule to read
@@ -26506,7 +26539,7 @@ def deb_packages(targets, closures, root, conf, src_name):
     Test programs are not packaged: `--eject' hands every target over so
     a Makefile can build them, and a package is what ships.
     """
-	targets = [t for t in targets if not t.test]
+	targets = [t for t in targets if t.plain]
 	explicit = {}
 	for pkgname, sec in conf.debian.items():
 		if not RE_DEB_NAME.match(pkgname):
@@ -27216,7 +27249,7 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 		die(f"{CONF_FILE}: [gentoo] src-uri is needed, with ${{PV}} for the "
 		    f"version -- where a release tarball lives is a fact about the "
 		    f"project's hosting that nothing in a source tree states.")
-	targets = [t for t in targets if not t.test]
+	targets = [t for t in targets if t.plain]
 	srcs = [u.rel for cl in closures.values() for u in cl.link]
 	short, _components = identify_license(root, srcs)
 	# The program's own one-liner first, as the deb emitter's synopsis
@@ -27437,7 +27470,7 @@ def eject_apkbuild(targets, closures, resolutions, root, conf, cfg, pkg,
 		die("no VERSION file at the root. An APKBUILD names its version, "
 		    "and fmake reads it from that file rather than asking twice."
 		    + version_elsewhere(root))
-	targets = [t for t in targets if not t.test]
+	targets = [t for t in targets if t.plain]
 	srcs = [u.rel for cl in closures.values() for u in cl.link]
 	short, _components = identify_license(root, srcs)
 	exe = [t for t in targets if t.kind == "exe" and t.description]
@@ -27687,7 +27720,7 @@ def do_release(targets, closures, root, outdir, conf, cfg, args):
 	paths = install_paths(conf, argparse.Namespace(prefix="/", destdir=None))
 	with tarfile.open(os.path.join(out, bin_tar), "w:gz") as tf:
 		top = f"{name}-{version}-{cfg.os}-{cfg.arch}"
-		shipped = [t for t in targets if not t.test]
+		shipped = [t for t in targets if t.plain]
 		for origin, source, directory, fname, mode in install_plan(
 				shipped, closures, root):
 			if directory in INIT_GLUE:
