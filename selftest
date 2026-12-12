@@ -47374,6 +47374,10 @@ def a_target_kept_for_when_it_is_named(t):
 	      f"a tree with nothing to build by default is reported as a "
 	      f"failure: {out}")
 	check(not os.path.exists(probe), f"the bare run built the probe: {out}")
+	r = t.fmake("--install", "--prefix", os.path.join(t.dir, "stage2"))
+	check(r.returncode != 0 and "nothing to install" in r.stdout + r.stderr,
+	      f"--install with nothing selected exited {r.returncode}, which "
+	      f"reads as installed: {r.stdout}{r.stderr}")
 	nj = t.fmake("--eject", "ninja")
 	check("\ndefault fmake-nothing" in nj.stdout
 	      and not re.search(r"^default *$", nj.stdout, re.M),

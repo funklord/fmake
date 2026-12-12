@@ -17962,7 +17962,16 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# done what it was asked, and says so above. Without this it went
 		# on to "no target could be built" and exited 1, which is a
 		# failure report about a tree that is exactly as configured.
+		# But --install and --release were asked to produce something, and
+		# exit 0 with nothing installed or packed reads as done.
 		if not wanted:
+			act = ("--install" if args.install else "--release"
+			       if args.release else "--uninstall" if args.uninstall
+			       else None)
+			if act:
+				die(f"{act}: nothing here is built by default, so there is "
+				    f"nothing to {act[2:]}; name a target to include it: "
+				    f"`fmake {act} NAME`")
 			return 0
 
 	# The programs this invocation left alone, named for the same reason the

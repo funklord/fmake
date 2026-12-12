@@ -50457,6 +50457,9 @@ the line naming what it left, exit 0. The ejected `build.ninja` had
 leaving the statement out would build every edge. It now defaults to a
 phony that needs nothing. Both checks were red with the first version
 of this section and are in the same case.
+`--install`, `--release` and `--uninstall` on such a tree are refused,
+naming the way to include a target: each was asked to produce something,
+and exit 0 with nothing installed or packed reads as done.
 
 ## 662. 1.01, and a build number in a version
 
