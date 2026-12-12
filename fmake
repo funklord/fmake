@@ -181,7 +181,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-003"
+VERSION     = "1.01-004"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -221,6 +221,13 @@ def build_identity():
     can answer for itself, however it arrived -- package, `cp', symlink or
     worktree -- and two copies that differ differ visibly.
 
+    From the second line on when the first is a `#!' line. `make install'
+    rewrites `#!/usr/bin/env python3' to `#!/usr/bin/python3', so hashing
+    the whole file gave an installed copy and a clone of the same source
+    different values, and the comparison this exists for -- is the
+    installed fmake the one in that clone? -- always said no (section
+    669). The interpreter line says where Python is, not what fmake is.
+
     Never fatal. A version string is the last place to raise, so an
     unreadable file gives `unknown' rather than a traceback from -V.
     """
@@ -228,7 +235,10 @@ def build_identity():
 	if _IDENTITY is None:
 		try:
 			with open(os.path.realpath(__file__), "rb") as fh:
-				_IDENTITY = hashlib.sha256(fh.read()).hexdigest()[:8]
+				data = fh.read()
+			if data.startswith(b"#!"):
+				data = data.partition(b"\n")[2]
+			_IDENTITY = hashlib.sha256(data).hexdigest()[:8]
 		except OSError:
 			# Memoised too. A copy that cannot be read now will not be
 			# readable a line later, and answering differently between two

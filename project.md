@@ -50722,3 +50722,15 @@ asks for the release alone on line one and `content hash` with the
 file's own hash on line two. The suite was not run (section 15); the
 case's checks were run by hand against this fmake and against 1.01-001,
 which fails the first.
+
+**From the second line on** (the holder, the same day). Installing it
+showed the hash had never worked for the comparison it exists for: the
+installed 1.01-003 read `b0becb6d` and the source `eda8edb1`, because
+`make install` rewrites `#!/usr/bin/env python3` to
+`#!/usr/bin/python3`, so an installed copy and a clone of one source
+always differed. `build_identity` now skips a first line starting `#!`,
+which says where Python is and not what fmake is. The case copies fmake,
+rewrites its first line with `sed` the way installing does, and asks
+for the same hash; whole-file hashing fails it. Installed copies made
+before this read differently from every clone, so a comparison needs
+1.01-004 or later on both sides.

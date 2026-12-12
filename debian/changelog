@@ -1,3 +1,10 @@
+fmake (1.01-004) unstable; urgency=medium
+
+  * The content hash in --version leaves out the #! line, which
+    installing rewrites, so an installed copy matches its clone.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sat, 12 Dec 2026 22:09:10 +0100
+
 fmake (1.01-003) unstable; urgency=medium
 
   * Build of the suite fixes: a local name no longer shadows build().

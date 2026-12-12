@@ -40940,8 +40940,10 @@ def the_version_identifies_the_build_as_well_as_the_release(t):
 
 	# Independently computed, so this checks the hash rather than repeating
 	# whatever fmake happened to print.
+	# From the second line on: the `#!' line is the one `make install'
+	# rewrites, and it says where Python is rather than what fmake is.
 	with open(FMAKE, "rb") as fh:
-		want = hashlib.sha256(fh.read()).hexdigest()[:8]
+		want = hashlib.sha256(fh.read().partition(b"\n")[2]).hexdigest()[:8]
 	check(m.group(1) == want,
 	      f"the identity is not this file's hash: said {m.group(1)}, "
 	      f"file is {want}")
@@ -40954,6 +40956,7 @@ def the_version_identifies_the_build_as_well_as_the_release(t):
 
 	changed = os.path.join(t.dir, "fmake_changed")
 	same = os.path.join(t.dir, "fmake_same")
+	installed = os.path.join(t.dir, "fmake_installed")
 	# Written by `cp', and appended to by the shell, rather than by
 	# shutil.copy and open() -- because this case then EXECUTES what it
 	# wrote, and the cases run in threads.
@@ -40973,12 +40976,16 @@ def the_version_identifies_the_build_as_well_as_the_release(t):
 	# and the same exec succeeds the moment that child exits. A fd that
 	# only ever exists inside `cp' cannot be inherited by a fork of
 	# ours, so this removes the race rather than retrying past it.
-	for dst in (changed, same):
+	for dst in (changed, same, installed):
 		subprocess.run(["cp", FMAKE, dst], check=True)
 	subprocess.run(["sh", "-c", 'printf "\\n# one byte more\\n" >> "$1"',
 	                "sh", changed], check=True)
-	os.chmod(changed, 0o755)
-	os.chmod(same, 0o755)
+	# What `make install' does to the first line, by the same means
+	# (sed, so the write fd never exists in this process either).
+	subprocess.run(["sed", "-i", "1s|.*|#!/usr/bin/python3|", installed],
+	               check=True)
+	for dst in (changed, same, installed):
+		os.chmod(dst, 0o755)
 
 	check(identity(changed) not in (None, want),
 	      "a copy that differs reports the same identity, so it cannot be "
@@ -40986,6 +40993,14 @@ def the_version_identifies_the_build_as_well_as_the_release(t):
 	check(identity(same) == want,
 	      "an identical copy at another path reports a different identity, "
 	      "so the hash is of the path rather than of the build")
+	# Section 669: an installed copy differs from its clone only in the
+	# interpreter line, and must read as the same build, or comparing
+	# the two -- what situ's README tells its readers to do -- always
+	# says they differ.
+	check(identity(installed) == want,
+	      "a copy whose only change is the installed #! line reports a "
+	      "different identity, so an installed fmake never matches its "
+	      "clone")
 
 
 @case

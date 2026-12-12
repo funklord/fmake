@@ -1696,9 +1696,10 @@ GPL-3.0-or-later. Copyright (C) 2026 Nabeel Sowan <nabeel@vibes.se>.
 `fmake -V` prints the version, a content hash, the copyright line and
 the licence, and `fmake --man` carries the last two in its COPYRIGHT
 section. The content hash, on the second line, is the first eight hex
-digits of the SHA-256 of that file, and is not a git commit: it is what
-tells two copies of one build apart, such as an installed fmake and a
-clone run in place.
+digits of the SHA-256 of that file from its second line on, and is not a
+git commit. It says whether two copies are the same build, such as an
+installed fmake and a clone run in place; the first line is left out
+because installing rewrites it.
 
 ---
 
