@@ -713,6 +713,7 @@ that had been green about nothing for five commits ·
 [661. `default = false`: built when named, and by nothing else](#661-default--false-built-when-named-and-by-nothing-else)
 [662. 1.01, and a build number in a version](#662-101-and-a-build-number-in-a-version)
 [663. A submodule inside an excluded directory is not fetched](#663-a-submodule-inside-an-excluded-directory-is-not-fetched)
+[664. What a dry run of a large tree costs](#664-what-a-dry-run-of-a-large-tree-costs)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50506,3 +50507,29 @@ side/sdeep` and not `mid/deep`. The ejected Makefile names `mid`, `side`
 and `sdeep` and not `deep`. With 92891e2, `mid/deep` is fetched and the
 ejected Makefile names it. The beerssh clone's dry run lists no
 submodule now.
+
+## 664. What a dry run of a large tree costs
+
+From claude-guidelines' audit (inbox 20261212T1101Z, item 3): `fmake -n`
+on fuzznet ran past 60 seconds.
+
+**Measured** in a clone of fuzznet with its six submodules fetched, 2379
+sources and 1.2 GB, at a load average near 13: 28 seconds, 29.5 of 31
+under the profiler in `scan_source`. A dry run reads the cache and never
+writes it, so a tree without one fmake wrote -- fuzznet builds with
+make -- is scanned whole on every dry run. That is the promise a dry run
+makes (it touches nothing) and stays. Twice the time under twice the
+load accounts for the 60.
+
+**The one cost worth taking out was `RE_MEMBER_DEF`**, the pattern for
+an out-of-line C++ member. It is unanchored, so it was tried at every
+character inside every word, and failed at each for the reason it
+failed at the word's start. A lookbehind skips a start just after a
+letter or `_`, which can never be the leftmost match. Over 3632 sources
+from fuzznet, hull, qtty and situ it finds the same 5113 matches, list
+for list, in 4.4 seconds where it took 12.5. fuzznet's dry run goes
+from 27 to 21 seconds, timed interleaved, with byte-identical output.
+The other definition patterns are anchored on a delimiter already.
+
+**Not done:** letting a dry run write the scan cache. It would make the
+second dry run fast, at the cost of the one thing `-n` promises.

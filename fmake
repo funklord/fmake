@@ -1105,8 +1105,16 @@ RE_FUNC_PTR_DEF = re.compile(
 # a conversion, and not for `operator=' -- which the data pattern below
 # already finds, having a `=' exactly where it wants one. A case written
 # on `operator=' therefore guards nothing; section 203 has the table.
+#
+# The lookbehind is speed and nothing else (section 664). Unanchored, the
+# pattern was tried at every character inside every word, and failed at
+# each for the same reason as at the word's start: `\w*' reaches the same
+# end. A start just after a letter or `_' can never be the leftmost match,
+# so it is skipped, and a start after a digit is still tried, as before.
+# Measured over 3632 sources from four trees: the same 5113 matches, in
+# 4.4 seconds where it was 12.5 -- the largest single cost of a scan.
 RE_MEMBER_DEF = re.compile(
-    r'([^\W\d]\w*)[ \t]*::[ \t]*'
+    r'(?<![^\W\d])([^\W\d]\w*)[ \t]*::[ \t]*'
     r'~?(?:operator[ \t]*(?:[^\w\s]{1,3}|[^\W\d]\w*)'
     r'|[^\W\d]\w*)'
     r'[ \t\n]*\([^;{()]*\)'
