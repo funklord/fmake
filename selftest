@@ -41740,6 +41740,42 @@ def a_nested_copy_of_a_vendored_project_is_not_fetched(t):
 
 
 @case
+def a_source_proposed_through_an_unopened_include_is_only_a_guess(t):
+	"""Section 667. The scan reads text and cannot evaluate `#if', so an
+	include under a false condition still proposes the source that
+	implements it. snurra's `#ifdef Q_OS_ANDROID' around `#include
+	"opened.h"' proposed app/opened.cpp on Linux; it failed on QJniArray,
+	the program linked without it, and the build exited 1. The depfiles
+	say the preprocessor never opened the header, so the proposal was a
+	guess the compiler disproved: said, and not a failure.
+
+	The control is the same tree with the include unconditional: the
+	header is opened, so the broken source is the tree's, and the build
+	fails as before -- which is what shows the first half is not passing
+	for want of a source that fails."""
+	t.write("gone.h", "void gone(void);\n")
+	t.write("gone.c", '#include "gone.h"\n#error not on this platform\n'
+	                  "void gone(void){}\n")
+	t.write("main.c", '#ifdef NEVER_DEFINED_HERE\n#include "gone.h"\n'
+	                  "#endif\nint main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0,
+	      f"a source proposed only through an include the preprocessor "
+	      f"never opened failed the build: {out}")
+	check("gone.c did not compile, and every target linked without it"
+	      in out and "never opened" in out,
+	      f"the guess is not said, so its failure vanished silently: {out}")
+
+	t.write("main.c", '#include "gone.h"\nint main(void){ return 0; }\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "never opened" not in out,
+	      f"a source whose header the program does open was excused: "
+	      f"{out}")
+
+
+@case
 def a_submodule_inside_an_excluded_directory_is_not_fetched(t):
 	"""Section 663. beerssh excludes `fuzznet' -- it builds none of it --
 	and fmake still fetched fuzznet's five submodules, and `fmake -n'

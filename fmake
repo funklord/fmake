@@ -21511,6 +21511,42 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				     f"links it: it is generated from "
 				     f"{generated_from[rel]}, which only targets not "
 				     f"asked for use")
+		# And a source the include graph proposed through a header no
+		# compile opened (section 667). The scan reads text and cannot
+		# evaluate `#if', so snurra's `#ifdef Q_OS_ANDROID' around
+		# `#include "opened.h"' proposed app/opened.cpp on Linux; it
+		# failed on QJniArray, the program linked without it, and the
+		# build exited 1. The depfiles are the compiler's own answer: if
+		# no linked unit opened a header this source implements, the
+		# proposal was a guess the preprocessor disproved. A source a
+		# target roots, names or forces is not a guess, and stays broken.
+		_asked_now = ({t.rel for t in targets}
+		              | {m for t in targets if t.members for m in t.members}
+		              | set(forced_rels))
+		_left = [k for k in sorted(broken)
+		         if k.partition("\0")[0] not in _asked_now]
+		if _left and not skipped:
+			_opened = set()
+			for t in wanted:
+				if t in closures:
+					for deps in preprocessed_headers(closures[t]).values():
+						_opened |= {os.path.realpath(os.path.join(root, d))
+						            for d in deps}
+			for key in _left:
+				rel = key.partition("\0")[0]
+				_hdrs = [h for h in proj.hdrs
+				         if proj.sibling_source(h) == rel]
+				if not _hdrs or any(
+				        os.path.realpath(os.path.join(root, h)) in _opened
+				        for h in _hdrs):
+					continue
+				broken.discard(key)
+				warn(f"{rel} did not compile, and every target linked "
+				     f"without it: it was proposed because it implements "
+				     f"{_hdrs[0]}, which the preprocessor never opened -- "
+				     f"its #include sits under a condition that is false "
+				     f"here.\n    @os NAME on {rel} says which platform "
+				     f"it belongs to")
 	# And none of it stands once a target has failed: a file left out on
 	# the strength of an earlier link is the first place to look.
 	elif bad_guess:

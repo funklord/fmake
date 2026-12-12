@@ -716,6 +716,7 @@ that had been green about nothing for five commits ·
 [664. What a dry run of a large tree costs](#664-what-a-dry-run-of-a-large-tree-costs)
 [665. The README's pictures](#665-the-readmes-pictures)
 [666. An example is the tree's to call software or a lesson](#666-an-example-is-the-trees-to-call-software-or-a-lesson)
+[667. A source proposed through an include the preprocessor never opened](#667-a-source-proposed-through-an-include-the-preprocessor-never-opened)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50601,3 +50602,37 @@ meeting the guess learns both of its words where it is looking. Case
 **Rejected:** a bare run that leaves guessed examples out. It is the
 holder's first reading, and it would change what ossacli and qtty build
 without either saying so.
+
+## 667. A source proposed through an include the preprocessor never opened
+
+Found by the 2026-12-12 sibling sweep: snurra failed with both fmakes,
+over `app/opened.cpp`. Its `src/main.cpp` includes `opened.h` only under
+`#ifdef Q_OS_ANDROID`, and qmake adds the source only in an `android {}`
+block. The scan reads text and cannot evaluate `#if`, so the include
+graph proposed `opened.cpp` on Linux. It failed on `<QJniArray>`, the
+program linked without it, and the build exited 1.
+
+**The depfiles already have the answer.** `-MD` lists every file the
+preprocessor opened (`preprocessed_headers`, which section 40's note on
+compiled-away system headers reads). Once every target has linked, a
+broken source that no target roots, names or forces, and none of whose
+headers any linked unit opened, was proposed by a guess the compiler
+disproved. It is said, with the header and the remedy (`@os NAME`), and
+it does not fail the build. That is the same rule as a widened file that
+failed (section 600) and a generated unit nothing links, beside which it
+sits.
+
+**Where a linked unit opened the header, the source stays broken.** The
+tree's program reads its declarations, so its failure is the tree's.
+The case's control is that shape.
+
+**Not done:** recording it as a bad guess, as section 600 does, so the
+next build skips it. The source is compiled and fails on every build
+until the tree says `@os`. That matches section 15's note that a broken
+file is retried because the fix may be outside it. The note says how to
+stop it.
+
+Case `a_source_proposed_through_an_unopened_include_is_only_a_guess`.
+The suite was not run (section 15). Checked by hand: the case's tree
+exits 0 with the note, then 1 once the include is unconditional; 1.01
+exits 1 on both.
