@@ -10251,6 +10251,49 @@ def resources_for(t, srcs, programs):
 	return own or [r for r, stem in beside.items() if stem not in programs]
 
 
+RE_ERROR_MACRO = re.compile(r"\b([A-Z][A-Z0-9]*_[A-Z0-9_]+)\b")
+
+
+def _macros_an_error_wants(msg, hit, root):
+	"""Macros an `#error' message names that its files test for absence.
+
+    The message alone is not enough -- `#error "unsupported OS"' names
+    nothing, and `#error "FOO_BAR is too old"' names a macro that is
+    defined. So a name counts only where a file in the group says
+    `#ifndef NAME' or `!defined(NAME)': that is the tree saying its
+    build supplies it. The file read is the one the compiler names as
+    holding the `#error' -- in roc-toolkit a header, `roc_core/log.h',
+    not the source that failed -- and the failing source as well. The
+    first few of the group are read, which bounds a large one.
+    """
+	if "#error" not in msg:
+		return []
+	names = list(dict.fromkeys(RE_ERROR_MACRO.findall(msg)))
+	if not names:
+		return []
+	paths = []
+	for u, err in hit[:5]:
+		for m in re.finditer(r"^(\S[^:\n]*):\d+:(?:\d+:)? (?:fatal )?error: "
+		                     r"#error", err or "", re.M):
+			paths.append(m.group(1))
+		paths.append(os.path.join(root, u.rel))
+	found = []
+	for path in dict.fromkeys(paths):
+		try:
+			with open(path if os.path.isabs(path)
+			          else os.path.join(root, path), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		for name in names:
+			if name in found:
+				continue
+			if re.search(r"#\s*ifndef\s+" + name + r"\b", text) or \
+			   re.search(r"!\s*defined\s*\(?\s*" + name + r"\b", text):
+				found.append(name)
+	return found
+
+
 def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
                   broken=None, tree_headers=(), quiet=False, origins=None,
                   vendored=(), excluded=None, module_exports=()):
@@ -10601,6 +10644,31 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				note("the interface has to be a file here that says "
 				     "`export module NAME;', or the module belongs to "
 				     "something fmake is not building")
+
+			# An `#error' that a missing macro raised: the tree expects
+			# its build to define it, and says nothing else about where.
+			# roc-toolkit, measured: 85 files stop on `#error
+			# "ROC_MODULE not defined"', which its SCons sets per module
+			# directory -- the case `[directory]' exists for (sections
+			# 544, 548) -- and fmake printed the error and no remedy.
+			# Only a macro the failing files themselves test with
+			# #ifndef or !defined() is named, so an #error about
+			# anything else gets no advice it does not fit.
+			for _macro in _macros_an_error_wants(msg, hit, root):
+				_dirs = sorted({os.path.dirname(u.rel) or "."
+				                for u, _e in hit})
+				note(f"{_macro} is a macro this tree expects its build to "
+				     f"define; fmake does not know its value")
+				if len(_dirs) > 1:
+					note(f"the {len(hit)} file(s) are in {len(_dirs)} "
+					     f"directories; where its value differs by "
+					     f"directory, a [directory] section in each "
+					     f"directory's {CONF_FILE} says it there:")
+					note(f"    [directory]   # in {_dirs[0]}/{CONF_FILE}, "
+					     f"and so on")
+					note(f"    defines = [\"{_macro}=...\"]")
+				note(f"for the whole tree, [project] defines = "
+				     f"[\"{_macro}=...\"] in {CONF_FILE}")
 
 			miss = _missing_header(msg)
 			if miss:

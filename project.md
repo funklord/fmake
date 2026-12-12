@@ -720,6 +720,7 @@ that had been green about nothing for five commits ·
 [668. Tests sharing a name in per-module test directories](#668-tests-sharing-a-name-in-per-module-test-directories)
 [669. The content hash on a line of its own](#669-the-content-hash-on-a-line-of-its-own)
 [670. A library's own defines, wherever it is vendored](#670-a-librarys-own-defines-wherever-it-is-vendored)
+[671. An #error for a missing macro says where its value goes](#671-an-error-for-a-missing-macro-says-where-its-value-goes)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50799,3 +50800,27 @@ since that starts with the copy that accepts the section in a root
 file, `config directory.defines` is the line a library can ask for
 before writing one there. An older fmake given a root `[directory]`
 refuses it with section 556's message, which names the section.
+
+## 671. An #error for a missing macro says where its value goes
+
+roc-toolkit, a third-party tree with no `fmake.toml`, stops 85 files on
+`#error "ROC_MODULE not defined"`, raised from
+`roc_core/target_stdio/roc_core/log.h`. Its SCons build defines
+`ROC_MODULE` per module directory -- section 544's case, which section
+548's `[directory]` was built for. fmake printed the error, the files,
+and no remedy, where a missing header gets three.
+
+Inferring the value was not considered: a define from a directory name
+is roc's convention and no one else's. What fmake can say is what the
+tree says. A macro named in an `#error`, which a file in the group tests
+with `#ifndef` or `!defined()`, is one the build is expected to supply.
+So fmake names it, says it does not know the value, and shows both
+homes: `[directory]` when the failing files are in more than one
+directory, and `[project] defines`. The file read for the test is the one
+the compiler names as holding the `#error` (a header, in roc), as well
+as the failing source, at most five of each group.
+
+An `#error` naming an upper-case word nothing tests for absence gets no
+advice: `#error "NOT_PORTED_YET ..."` is the case's control. Mutations,
+run by hand: the helper returning nothing fails the case, and dropping
+the `#ifndef` test fails its control.

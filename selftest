@@ -12133,6 +12133,41 @@ def a_directory_section_in_the_root_reaches_the_tree_and_where_it_is_vendored(t)
 
 
 @case
+def an_error_for_a_missing_macro_says_where_to_define_it(t):
+	"""Section 671: `#error "ROC_MODULE not defined"' got no remedy.
+
+	roc-toolkit's SCons defines ROC_MODULE per module directory, and
+	fmake, building it without a file, stopped 85 files on that #error
+	and said nothing about where the value goes. The tree is testing
+	`#ifndef ROC_MODULE' in a header, so the macro is one its build is
+	expected to supply: fmake now names it, and points to [directory]
+	where the files span directories.
+
+	The control is an #error naming an upper-case word that no file
+	tests for absence -- advice there would be a guess."""
+	t.write("inc/log.h", '#ifndef MY_MODULE\n#error "MY_MODULE not defined"\n'
+	        '#endif\n')
+	t.write("mod_a/a.c", '#include "log.h"\nint a(void){ return 1; }\n')
+	t.write("mod_b/b.c", '#include "log.h"\nint b(void){ return 2; }\n')
+	t.write("plat/c.c", '#error "NOT_PORTED_YET to this platform"\n'
+	        'int c(void){ return 3; }\n')
+	t.write("main.c", "int a(void); int b(void); int c(void);\n"
+	        "int main(void){ return a() + b() + c(); }\n")
+	t.write("fmake.toml", '[project]\ninclude-dirs = ["inc"]\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0, f"the #error did not fail the build: {out}")
+	check("MY_MODULE is a macro this tree expects its build to define"
+	      in out, f"the missing macro is not named as the build's: {out}")
+	check("[directory]" in out and 'defines = ["MY_MODULE=..."]' in out,
+	      f"files in two directories are not pointed at [directory]: "
+	      f"{out}")
+	check("NOT_PORTED_YET is a macro" not in out,
+	      f"an #error whose word no file tests for absence was called a "
+	      f"macro to define: {out}")
+
+
+@case
 def a_vendored_projects_own_config_stays_inert(t):
 	"""The reason only `[directory]` is read from a non-root fmake.toml.
 
