@@ -712,6 +712,7 @@ that had been green about nothing for five commits ·
 [660. A dependency's other submodules are not fetched once the tree took one over](#660-a-dependencys-other-submodules-are-not-fetched-once-the-tree-took-one-over)
 [661. `default = false`: built when named, and by nothing else](#661-default--false-built-when-named-and-by-nothing-else)
 [662. 1.01, and a build number in a version](#662-101-and-a-build-number-in-a-version)
+[663. A submodule inside an excluded directory is not fetched](#663-a-submodule-inside-an-excluded-directory-is-not-fetched)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50467,3 +50468,41 @@ Checked: `make deb` at 1.01 over a `build/deb/` holding the 1.0 package
 built `fmake_1.01_all.deb` and left no 1.0 file. `make deb VERSION=9.99`
 stops in `version-check`. The extraction pipeline prints `1.01` from the
 package.
+
+## 663. A submodule inside an excluded directory is not fetched
+
+From claude-guidelines' audit (inbox 20261212T1101Z, item 2): `fmake -n`
+in beerssh "stops at the uninitialised nested submodules
+`fuzznet/{flog,monocypher,qtty,quirc}` and would fetch them".
+
+**Measured, in a clone of beerssh with the same submodule state:** the
+dry run writes nothing and runs no git. It prints the `submodule update`
+commands a build would run, which is what `-n` is for, and exits 0 in 23
+seconds. So the dry run was not at fault. What it printed was: beerssh
+excludes `fuzznet` (and `flog`, `monocypher`) from its build, and fmake
+would still have fetched all five of fuzznet's submodules. Section 654
+did not catch them, because a top copy the tree excludes does not count
+as the tree's choice.
+
+**The decision, fmake's to make:** a nested submodule at or under a
+path the tree excludes is not fetched. Nothing under an excluded path is
+compiled or searched for headers, and a consumer never fetches its
+dependency's dependencies (harmonization.md). `duplicate_checkouts`
+returns these with their own reason, so the fetch, the dry run, the
+ejected fetch rules and the release tarball all follow, as they did for
+section 660.
+
+**A top-level submodule the tree excludes is still fetched.** The tree
+declared it, and its own Makefile may build it: beerssh excludes
+`libssh` from fmake's reading and its Makefile builds it with cmake into
+the prefix fmake links. Whether to stop fetching those too would turn on
+what a tree's other build needs, which fmake cannot see.
+
+Case `a_submodule_inside_an_excluded_directory_is_not_fetched`. The
+suite was not run (section 15). Checked by hand on the case's fixture.
+With this fmake, `mid/deep` stays empty, `mid` and `side/sdeep` are
+fetched, and with `sdeep` de-initialised the dry run lists `SUB
+side/sdeep` and not `mid/deep`. The ejected Makefile names `mid`, `side`
+and `sdeep` and not `deep`. With 92891e2, `mid/deep` is fetched and the
+ejected Makefile names it. The beerssh clone's dry run lists no
+submodule now.

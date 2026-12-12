@@ -6913,6 +6913,23 @@ def duplicate_checkouts(root, excluded=None):
 			             f"vendor at its root, where it vendors "
 			             f"{parent}'s other dependencies ({taken[0]} "
 			             f"among them), so nothing here builds it")
+	# And a nested checkout inside a directory the tree excludes (section
+	# 663). Nothing under an excluded path is compiled or searched for
+	# headers, so its submodules are not this tree's to fetch -- and a
+	# consumer never fetches its dependency's dependencies anyway. beerssh
+	# excludes `fuzznet', and fmake fetched fuzznet's five. A top-level
+	# submodule the tree excludes is still fetched: the tree declared it,
+	# and its own Makefile may build it, as beerssh's builds libssh.
+	if excluded:
+		for depth, path, _key, _parent in rows:
+			if depth == 0 or path in out:
+				continue
+			cut = next((p for _d, p, _k, _q in rows
+			            if (p == path or path.startswith(p + "/"))
+			            and excluded(p)), None)
+			if cut:
+				out[path] = (f"inside {cut}, which this tree excludes, so "
+				             f"nothing here builds it")
 	# A duplicate inside a duplicate is said once, by its outermost.
 	return {p: w for p, w in out.items()
 	        if not any(p.startswith(q + "/") for q in out)}

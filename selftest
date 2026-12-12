@@ -41739,6 +41739,112 @@ def a_nested_copy_of_a_vendored_project_is_not_fetched(t):
 
 
 @case
+def a_submodule_inside_an_excluded_directory_is_not_fetched(t):
+	"""Section 663. beerssh excludes `fuzznet' -- it builds none of it --
+	and fmake still fetched fuzznet's five submodules, and `fmake -n'
+	listed them. Nothing under an excluded path is compiled or searched
+	for headers, and a consumer never fetches its dependency's
+	dependencies, so a nested submodule under one is not fetched, by a
+	build, by a dry run or by the ejected Makefile. `deep.c' does not
+	compile, so a fetch that slipped through and was built shows too.
+
+	The excluded top-level submodule is still fetched: the tree declared
+	it, and its own Makefile may build it, as beerssh's builds libssh.
+	The control is `side/sdeep', under a parent the tree builds, which
+	is fetched as section 188 needs."""
+	if not shutil.which("git"):
+		raise Skip("git not installed")
+	work = tempfile.mkdtemp(prefix="fmake-excl-sub-")
+	env = dict(os.environ, GIT_ALLOW_PROTOCOL="file")
+	allow = ["-c", "protocol.file.allow=always"]
+
+	def git(where, *a):
+		return subprocess.run(["git", "-C", where, *allow, *a],
+		                      capture_output=True, text=True)
+	try:
+		repos = {n: os.path.join(work, n)
+		         for n in ("deep", "sdeep", "mid", "side", "top")}
+		for d in repos.values():
+			os.makedirs(d)
+			git(d, "init", "-q", ".")
+			git(d, "config", "user.email", "t@example.invalid")
+			git(d, "config", "user.name", "t")
+		files = {"deep": ("deep.c", "#include <no_such_header_here.h>\n"),
+		         "sdeep": ("sdeep.c", "int sdeep_value(void){ return 1; }\n"),
+		         "mid": ("mid.c", "int mid_value(void){ return 0; }\n"),
+		         "side": ("side.c", "int sdeep_value(void);\n"
+		                  "int side_value(void){ return sdeep_value()-1; }\n")}
+		for name in ("deep", "sdeep"):
+			fname, text = files[name]
+			with open(os.path.join(repos[name], fname), "w") as fh:
+				fh.write(text)
+			git(repos[name], "add", "-A")
+			git(repos[name], "commit", "-qm", name)
+		for parent, sub in (("mid", "deep"), ("side", "sdeep")):
+			fname, text = files[parent]
+			with open(os.path.join(repos[parent], fname), "w") as fh:
+				fh.write(text)
+			if git(repos[parent], "submodule", "add", "-q", repos[sub],
+			       sub).returncode != 0:
+				raise Skip("this git will not add a submodule over a "
+				           "local path")
+			git(repos[parent], "add", "-A")
+			git(repos[parent], "commit", "-qm", parent)
+		with open(os.path.join(repos["top"], "main.c"), "w") as fh:
+			fh.write("int side_value(void);\n"
+			         "int main(void){ return side_value(); }\n")
+		with open(os.path.join(repos["top"], "fmake.toml"), "w") as fh:
+			fh.write('[project]\nexclude = ["mid"]\n')
+		for sub in ("mid", "side"):
+			git(repos["top"], "submodule", "add", "-q", repos[sub], sub)
+		git(repos["top"], "add", "-A"); git(repos["top"], "commit", "-qm", "t")
+
+		tree = os.path.join(work, "fresh")
+		subprocess.run(["git", *allow, "clone", "-q", repos["top"], tree],
+		               capture_output=True, text=True)
+		r = subprocess.run([FMAKE, "-C", tree], capture_output=True,
+		                   text=True, env=env)
+		check(r.returncode == 0,
+		      f"the tree does not build: {r.stdout[-600:]}{r.stderr[-400:]}")
+		check(os.path.isfile(os.path.join(tree, "mid", "mid.c")),
+		      f"the excluded top-level submodule was not fetched: {r.stdout}")
+		check(not os.listdir(os.path.join(tree, "mid", "deep")),
+		      f"a submodule inside an excluded directory was fetched: "
+		      f"{r.stdout}")
+		check(os.path.isfile(os.path.join(tree, "side", "sdeep",
+		                                  "sdeep.c")),
+		      f"the control, a nested submodule under a built parent, was "
+		      f"not fetched: {r.stdout}")
+
+		# The dry run where beerssh met it: the parent fetched, its
+		# children not. On a fresh clone a dry run sees one level only, so
+		# asked there it would be silent about mid/deep with or without
+		# the fix. The control's child is put back to unfetched, so the
+		# dry run has a nested fetch it must list.
+		git(os.path.join(tree, "side"), "submodule", "deinit", "-q", "-f",
+		    "sdeep")
+		dry = subprocess.run([FMAKE, "-C", tree, "-n"], capture_output=True,
+		                     text=True, env=env)
+		check("SUB side/sdeep" in dry.stdout,
+		      f"the dry run lists no nested fetch, so its silence about "
+		      f"mid/deep proves nothing: {dry.stdout}")
+		check("mid/deep" not in dry.stdout,
+		      f"the dry run lists a fetch inside an excluded directory: "
+		      f"{dry.stdout}")
+
+		ej = subprocess.run([FMAKE, "-C", tree, "--eject", "make"],
+		                    capture_output=True, text=True, env=env)
+		check("update --init -- sdeep" in ej.stdout,
+		      f"the ejected Makefile fetches nothing nested, so its "
+		      f"silence about deep proves nothing: {ej.stdout[-800:]}")
+		check("update --init -- deep" not in ej.stdout,
+		      f"the ejected Makefile fetches inside an excluded "
+		      f"directory: {ej.stdout[-800:]}")
+	finally:
+		shutil.rmtree(work, ignore_errors=True)
+
+
+@case
 def a_child_submodule_is_fetched_when_its_parent_is_already_in_step(t):
 	"""The arrangement the three-deep case above does not have: the parent
 	sits at its pin and only the grandchild is empty, so the one row
