@@ -2977,6 +2977,18 @@ rather than code, and one lesson about testing.
 - ~~**Are examples software, for a bare run?**~~ **Settled 2026-12-12 by
   the holder; see section 666.** It depends on the software, so the tree
   says which, and `default = false` is how it says *only for learning*.
+- **Does `fmake --version` keep its content hash? (2026-12-12, the
+  holder's.)** Relayed by claude-guidelines (inbox 20261212T1445Z): the
+  holder asks that the "commit id" in `fmake 1.01 (1153ad09)` go, under
+  *no commit goes into the program*. It is not a commit: it is
+  `build_identity`, a SHA-256 of the file itself, so one source gives one
+  id and binaries stay comparable. It exists for an incident (an installed
+  copy 86 commits behind said the same `fmake 1.0` and dropped 23 targets
+  silently), it keys the cache, and situ's and hembygd's READMEs compare
+  it to tell an installed fmake from a clone. A build number now tells
+  installed builds apart, but not a clone run in place. Blocks: the `-V`
+  line. Best guess: keep it; if not, move it to a second line, which
+  leaves the first line as `VERSION` says. Replied the same day.
 - **The suite cannot be run by a session in this account (2026-11-23).**
   A privacy plugin refuses to execute the suite, which carries the
   holder's address in its copyright line beside reverse-domain fixture
@@ -50659,9 +50671,13 @@ none is taken or named in fmake.toml. It is said in the same warning,
 with the `[target.*]` lines that settle it.
 
 Measured: fuzznet's dry run now passes the naming and exits 0, holding
-384 test programs. Its daemon is still a configured build (section 411),
-so a real build still stops there. That is fuzznet's, and section 411
-says why.
+384 test programs. A real bare build of a fresh clone, submodules
+fetched, then exits 0 in two and a half minutes, `fuzznetd` included:
+the daemon section 411 found needing subsystem defines builds, since
+fuzznet's own `fmake.toml` now states them. So the naming was the last
+thing stopping a bare `fmake` there, and section 411's open question
+about refusing over tests a bare build skips no longer bites the one
+tree it was asked about.
 
 Case `tests_sharing_a_name_in_per_module_test_directories_are_qualified`,
 with the control `a/test/x_test.c` beside `src/a/test/x_test.c`, which

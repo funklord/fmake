@@ -1,3 +1,12 @@
+fmake (1.01-001) unstable; urgency=medium
+
+  * A source proposed only through an include the preprocessor never
+    opened is a guess: its failure no longer fails the build.
+  * Clashing tests in per-module test directories are named after
+    their module, as media_decode_test.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sat, 12 Dec 2026 15:54:33 +0100
+
 fmake (1.01) unstable; urgency=medium
 
   * [target.*] default = false: a target built only when named.
