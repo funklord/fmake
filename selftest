@@ -41740,6 +41740,45 @@ def a_nested_copy_of_a_vendored_project_is_not_fetched(t):
 
 
 @case
+def tests_sharing_a_name_in_per_module_test_directories_are_qualified(t):
+	"""Section 668. fuzznet keeps a test directory per module, and
+	`media/test/decode_test.c' and `qr/test/decode_test.c' share a stem.
+	Section 629 names clashing programs after their directories, but both
+	directories are `test', so it declined and the whole tree was
+	refused. The module joined to the stem tells them apart:
+	`media_decode_test' and `qr_decode_test', said as a guess with the
+	lines that settle it.
+
+	The control: `a/test/x_test.c' and `src/a/test/x_test.c' would both
+	be `a_x_test' -- `src' is passed over as generic -- so the refusal
+	stands. (`a/test' beside `a/tests' is no control: their directory
+	names differ, so section 629 names them `test' and `tests'.)"""
+	t.write("a/test/x_test.c", "int main(void){ return 0; }\n")
+	t.write("b/test/x_test.c", "int main(void){ return 0; }\n")
+	r = t.fmake("test")
+	out = r.stdout + r.stderr
+	check(r.returncode == 0,
+	      f"two per-module tests sharing a stem stopped the build: {out}")
+	check("a/test/x_test.c -> a_x_test" in out
+	      and "b/test/x_test.c -> b_x_test" in out
+	      and "[target.a_x_test]" in out,
+	      f"the qualified names are not said as a guess with the lines "
+	      f"that settle them: {out}")
+	check(os.path.exists(os.path.join(t.dir, "a_x_test"))
+	      and os.path.exists(os.path.join(t.dir, "b_x_test")),
+	      f"the two tests were not built under their qualified names: "
+	      f"{os.listdir(t.dir)}")
+
+	shutil.rmtree(os.path.join(t.dir, "b"))
+	t.write("src/a/test/x_test.c", "int main(void){ return 0; }\n")
+	r = t.fmake("test")
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "targets are called 'x_test'" in out,
+	      f"two tests under one module were given one qualified name "
+	      f"rather than refused: {out}")
+
+
+@case
 def a_source_proposed_through_an_unopened_include_is_only_a_guess(t):
 	"""Section 667. The scan reads text and cannot evaluate `#if', so an
 	include under a false condition still proposes the source that

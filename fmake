@@ -14797,6 +14797,24 @@ def directory_name(rel):
 	return None
 
 
+def module_qualified_name(rel, stem):
+	"""`<module>_<stem>' for a file under a test directory, or None.
+
+    The module is the nearest directory above that is neither a generic
+    source directory nor a test directory: `media/test/decode_test.c' is
+    `media_decode_test'. None where no such directory exists, or where the
+    file is not under a test directory -- there `directory_name' already
+    said what the directory says.
+    """
+	parts = os.path.dirname(rel).replace(os.sep, "/").split("/")
+	if not parts or parts[-1].lower() not in TEST_DIRS:
+		return None
+	for base in reversed(parts[:-1]):
+		if base.lower() not in GENERIC_SRC_DIRS | TEST_DIRS:
+			return f"{base}_{stem}"
+	return None
+
+
 def name_after_directories(targets, conf):
 	"""Name programs after their directories where their files' names clash.
 
@@ -14838,10 +14856,21 @@ def name_after_directories(targets, conf):
 		# are refused, as before.
 		if len(group) < 2 or any(t.kind != "exe" for t in group):
 			continue
+		def usable(alts):
+			return not (None in alts or len(set(alts)) != len(alts)
+			            or any(a != old and a in taken for a in alts)
+			            or any(conf.target(a) for a in alts))
 		alts = [directory_name(t.rel) for t in group]
-		if (None in alts or len(set(alts)) != len(alts)
-		        or any(a != old and a in taken for a in alts)
-		        or any(conf.target(a) for a in alts)):
+		if not usable(alts):
+			# Section 668: per-module test directories. fuzznet has
+			# `media/test/decode_test.c' and `qr/test/decode_test.c', whose
+			# directories are both `test' -- the same name, so the guess
+			# above declines -- and whose modules are what tells them
+			# apart. The module joined to the file's own name keeps both
+			# halves: `media_decode_test', where `media' alone would name
+			# a test after the library it tests.
+			alts = [module_qualified_name(t.rel, old) for t in group]
+		if not usable(alts):
 			continue                    # the refusal says what to do
 		for t, alt in zip(group, alts):
 			t.name = alt

@@ -717,6 +717,7 @@ that had been green about nothing for five commits ·
 [665. The README's pictures](#665-the-readmes-pictures)
 [666. An example is the tree's to call software or a lesson](#666-an-example-is-the-trees-to-call-software-or-a-lesson)
 [667. A source proposed through an include the preprocessor never opened](#667-a-source-proposed-through-an-include-the-preprocessor-never-opened)
+[668. Tests sharing a name in per-module test directories](#668-tests-sharing-a-name-in-per-module-test-directories)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50636,3 +50637,35 @@ Case `a_source_proposed_through_an_unopened_include_is_only_a_guess`.
 The suite was not run (section 15). Checked by hand: the case's tree
 exits 0 with the note, then 1 once the include is unconditional; 1.01
 exits 1 on both.
+
+## 668. Tests sharing a name in per-module test directories
+
+A bare `fmake` on fuzznet was refused over two pairs of test programs:
+`media/test/decode_test.c` with `qr/test/decode_test.c`, and
+`node/test/remote_test.c` with `search/test/remote_test.c`. Section 629
+names clashing programs after their directories, but each pair's
+directories are both `test`, so it declined, and section 411's open
+question (a bare build refused over programs it will not build) stayed
+live for the one tree it was asked about.
+
+**The second guess is the module joined to the stem**:
+`media_decode_test`, `qr_decode_test`, `node_remote_test`,
+`search_remote_test`. The module is the nearest directory above the test
+directory that is neither generic (`src` and its kin) nor a test
+directory. `media` alone, which walking past `test` would give, names a
+test after the library it tests. It is tried only where the first guess
+declined. It is held to the same checks: every name exists, they differ,
+none is taken or named in fmake.toml. It is said in the same warning,
+with the `[target.*]` lines that settle it.
+
+Measured: fuzznet's dry run now passes the naming and exits 0, holding
+384 test programs. Its daemon is still a configured build (section 411),
+so a real build still stops there. That is fuzznet's, and section 411
+says why.
+
+Case `tests_sharing_a_name_in_per_module_test_directories_are_qualified`,
+with the control `a/test/x_test.c` beside `src/a/test/x_test.c`, which
+would both be `a_x_test` and so are still refused. `a/test` beside
+`a/tests` is no control, because section 629 already names those `test`
+and `tests`. The suite was not run (section 15). Checked by hand: green
+with this, and 1.01 refuses the first half.
