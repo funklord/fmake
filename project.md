@@ -50824,3 +50824,35 @@ An `#error` naming an upper-case word nothing tests for absence gets no
 advice: `#error "NOT_PORTED_YET ..."` is the case's control. Mutations,
 run by hand: the helper returning nothing fails the case, and dropping
 the `#ifndef` test fails its control.
+
+**Corrected the next day: a root `[directory]` is for what holds in
+every build, not for switches a consumer chooses.** A consumer cannot
+take one back: its `[project]` comes before the directory layer, so
+only `--cflags=-U...` on the command line, which comes last, undoes
+it. The README's example had been two feature switches, which is the
+wrong lesson, and now shows `_GNU_SOURCE` with that limit stated.
+Switches a consumer chooses belong in its own `[project] defines`,
+which reach the vendored files there too and keep the consumer's own
+sources compiled against the same headers.
+
+fuzznet moved its list anyway, in a4607d62, and for its two consumers
+the measurement says that is right, because both build fuzznet's
+daemon with fuzznet's defaults. fuzzypickles, from a clone at 71a70816
+whose submodules match the original's state exactly:
+
+- **as it is**: exit 1. `fzpd` and `fzptui` fail to link, on `daemon.c`
+  (the defines) and on `miniz_export.h`, which two empty stand-ins
+  supply, `core/src` and `fuzznet/term`, so fmake declines to choose;
+- **with fuzznet's defines in its root `[directory]`**: the daemon
+  compiles, and 13 fuzznet files then want `flog.h`. fuzzypickles
+  excludes both of its flog copies, though its Makefile builds `fzpd`
+  against its root one (`FLOG_DIR=$(CURDIR)/flog`);
+- **and with `flog` and `core/src` in fuzzypickles' `include-dirs` and
+  `flog` no longer excluded**: exit 0 in 15 minutes. `fzp`, `fzpd`,
+  `fzptui` and `fzp-gui` link, and `fzp --version` says `fzp 0.10`.
+
+So the move helps both consumers; fuzzypickles' remaining two lines are
+its own config, and it has been told. Its gui and tui compile some of
+fuzznet's files with defines of their own, and now get fuzznet's on top.
+They built and linked, but whether flog logging in the gui is what
+fuzzypickles wants is its question.

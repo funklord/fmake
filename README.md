@@ -809,14 +809,19 @@ from reaching the build that vendors it.
 **`[directory]` in the root file is for flags your sources need wherever
 they are built.** In your own build it applies to every file, as
 `[project]` would; when another tree vendors yours it still applies to
-your files, where your `[project]` does not. A library whose code is
-switched on by defines puts them here, so a program that vendors it
-compiles it the way it is meant to be compiled:
+your files, where your `[project]` does not:
 
 ```toml
 [directory]                     # in the library's own root fmake.toml
-defines = ["LIB_LOG_ON", "LIB_FILE_STORE_ON"]
+defines = ["_GNU_SOURCE"]
 ```
+
+A tree that vendors yours cannot take these back, so they are for what
+is true in every build of it. Feature switches a consumer chooses --
+`LIB_LOG_ON` in one program and not in another -- belong in that
+consumer's `[project] defines`, which reach your files there as well as
+its own, and keep its sources and yours compiled against the same
+headers.
 
 **`cc` is a program, not a command line.** A toolchain that targets by flag
 rather than by name — clang's `--target`, and any unprefixed cross compiler
