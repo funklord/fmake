@@ -181,7 +181,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-001"
+VERSION     = "1.01-002"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -29369,13 +29369,15 @@ def parse_args(argv):
 	                    "every -l and -I yourself")
 	# -V rather than -v: the lower case is taken by --verbose, and a build
 	# tool uses that one far more often than it reports its own version.
-	# The first line keeps its shape. It is what a caller parses -- and
-	# what the suite anchors a regex to -- so the attribution goes on a
-	# line of its own rather than being appended to it. A version string
-	# with a stable format is an interface, and adding to it is a change
-	# to that interface.
+	# The first line is `fmake VERSION' and nothing else: it is what a
+	# caller parses, and what reads as the program's version. The content
+	# hash used to sit in parentheses on it and read as a commit id, which
+	# the holder's rule keeps out of a program; it is not one, so it stays,
+	# on a line of its own that says what it is (section 669). The
+	# attribution follows on lines of its own for the same reason.
 	p.add_argument("-V", "--version", action="version",
-	               version=f"fmake {VERSION} ({build_identity()})\n"
+	               version=f"fmake {VERSION}\n"
+	                       f"content hash {build_identity()}\n"
 	                       f"{COPYRIGHT}\n{LICENCE}")
 	# The only two options that carried no help at all, which is how a
 	# reader scanning this list learns nothing about them. Two projects

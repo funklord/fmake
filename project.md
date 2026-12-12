@@ -718,6 +718,7 @@ that had been green about nothing for five commits ·
 [666. An example is the tree's to call software or a lesson](#666-an-example-is-the-trees-to-call-software-or-a-lesson)
 [667. A source proposed through an include the preprocessor never opened](#667-a-source-proposed-through-an-include-the-preprocessor-never-opened)
 [668. Tests sharing a name in per-module test directories](#668-tests-sharing-a-name-in-per-module-test-directories)
+[669. The content hash on a line of its own](#669-the-content-hash-on-a-line-of-its-own)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -2977,18 +2978,9 @@ rather than code, and one lesson about testing.
 - ~~**Are examples software, for a bare run?**~~ **Settled 2026-12-12 by
   the holder; see section 666.** It depends on the software, so the tree
   says which, and `default = false` is how it says *only for learning*.
-- **Does `fmake --version` keep its content hash? (2026-12-12, the
-  holder's.)** Relayed by claude-guidelines (inbox 20261212T1445Z): the
-  holder asks that the "commit id" in `fmake 1.01 (1153ad09)` go, under
-  *no commit goes into the program*. It is not a commit: it is
-  `build_identity`, a SHA-256 of the file itself, so one source gives one
-  id and binaries stay comparable. It exists for an incident (an installed
-  copy 86 commits behind said the same `fmake 1.0` and dropped 23 targets
-  silently), it keys the cache, and situ's and hembygd's READMEs compare
-  it to tell an installed fmake from a clone. A build number now tells
-  installed builds apart, but not a clone run in place. Blocks: the `-V`
-  line. Best guess: keep it; if not, move it to a second line, which
-  leaves the first line as `VERSION` says. Replied the same day.
+- ~~**Does `fmake --version` keep its content hash?**~~ **Settled
+  2026-12-12 by the holder; see section 669.** It stays, on a second
+  line of its own.
 - **The suite cannot be run by a session in this account (2026-11-23).**
   A privacy plugin refuses to execute the suite, which carries the
   holder's address in its copyright line beside reverse-domain fixture
@@ -50685,3 +50677,36 @@ would both be `a_x_test` and so are still refused. `a/test` beside
 `a/tests` is no control, because section 629 already names those `test`
 and `tests`. The suite was not run (section 15). Checked by hand: green
 with this, and 1.01 refuses the first half.
+
+## 669. The content hash on a line of its own
+
+The holder's word, 2026-12-12, on the question section 15 held: keep the
+hash, and move it off the version line. `fmake -V` was
+
+    fmake 1.01-001 (73ca607a)
+
+and now reads
+
+    fmake 1.01-001
+    content hash 73ca607a
+
+followed, as before, by the copyright line and the licence. In
+parentheses after the version the value read as a commit id, which *no
+commit goes into the program* keeps out; it is `build_identity`, a
+SHA-256 of the file, so one source always gives one value. It stays
+because nothing else tells an installed fmake from a clone run in place
+of the same build (the incident is in `build_identity`'s docstring), and
+the cache is keyed on it. Rejected: dropping it, which loses that
+check; keeping it on line one under another spelling, which still reads
+as part of the version.
+
+The first line is now `fmake VERSION` alone. The Makefile's `deb`
+check reads the version with `1s/^fmake \([^ ]*\).*/\1/p`, which takes
+the same word either way. situ's README compares the two `--version`
+outputs and hembygd's says only that a hash is printed; both still hold.
+
+Case `the_version_identifies_the_build_as_well_as_the_release` now
+asks for the release alone on line one and `content hash` with the
+file's own hash on line two. The suite was not run (section 15); the
+case's checks were run by hand against this fmake and against 1.01-001,
+which fails the first.

@@ -40919,8 +40919,12 @@ def the_version_identifies_the_build_as_well_as_the_release(t):
 	copy that is identical reads the same, because it is the same
 	build."""
 	out = subprocess.run([FMAKE, "--version"], capture_output=True,
-	                     text=True).stdout.splitlines()[0]
-	m = re.match(r"fmake (\S+) \(([0-9a-f]{8})\)$", out)
+	                     text=True).stdout.splitlines()
+	# The release alone on the first line, the hash on the second: in
+	# parentheses after the version it read as a commit id (section 669).
+	check(re.match(r"fmake \S+$", out[0]) is not None,
+	      f"the first line is not the release alone: {out[0]!r}")
+	m = re.match(r"content hash ([0-9a-f]{8})$", out[1] if len(out) > 1 else "")
 	check(m is not None,
 	      f"--version does not carry a build identity: {out!r}")
 
@@ -40928,14 +40932,14 @@ def the_version_identifies_the_build_as_well_as_the_release(t):
 	# whatever fmake happened to print.
 	with open(FMAKE, "rb") as fh:
 		want = hashlib.sha256(fh.read()).hexdigest()[:8]
-	check(m.group(2) == want,
-	      f"the identity is not this file's hash: said {m.group(2)}, "
+	check(m.group(1) == want,
+	      f"the identity is not this file's hash: said {m.group(1)}, "
 	      f"file is {want}")
 
 	def identity(path):
 		o = subprocess.run([path, "--version"], capture_output=True,
-		                   text=True).stdout.splitlines()[0]
-		g = re.search(r"\(([0-9a-f]{8})\)", o)
+		                   text=True).stdout
+		g = re.search(r"^content hash ([0-9a-f]{8})$", o, re.M)
 		return g.group(1) if g else None
 
 	changed = os.path.join(t.dir, "fmake_changed")

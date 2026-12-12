@@ -1,3 +1,10 @@
+fmake (1.01-002) unstable; urgency=medium
+
+  * --version prints the content hash on a line of its own, after the
+    release, so it no longer reads as a commit id.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sat, 12 Dec 2026 19:41:05 +0100
+
 fmake (1.01-001) unstable; urgency=medium
 
   * A source proposed only through an include the preprocessor never
