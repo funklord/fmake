@@ -16901,13 +16901,19 @@ def every_repeated_target_name_is_named_with_its_real_count(t):
     The remedy is asserted by applying it, not by reading it -- a message
     that offers a stanza is only as good as the stanza, which is section
     375's rule. Three roots are used for the count, because two cannot tell
-    a hard-coded "two" from a correct one."""
-	for d in ("a", "b", "c"):
-		t.write(f"{d}/test/same_test.c",
+    a hard-coded "two" from a correct one.
+
+    Each module directory has the same name under a different parent
+    (`m/a/test', `n/a/test'). Distinct modules, `a/test' beside `b/test',
+    are now named `a_same_test' and `b_same_test' (section 668), so they
+    no longer reach the refusal this case is about; the same module name
+    twice is a clash neither guess can settle."""
+	for d in ("m", "n", "p"):
+		t.write(f"{d}/a/test/same_test.c",
 		        '#include <stdio.h>\n'
 		        f'int main(void){{ puts("{d}"); return 0; }}\n')
-	t.write("d/test/other_test.c", "int main(void){ return 0; }\n")
-	t.write("e/test/other_test.c", "int main(void){ return 0; }\n")
+	t.write("m/d/test/other_test.c", "int main(void){ return 0; }\n")
+	t.write("n/d/test/other_test.c", "int main(void){ return 0; }\n")
 
 	r = t.fmake()
 	out = r.stdout + r.stderr
@@ -16926,13 +16932,13 @@ def every_repeated_target_name_is_named_with_its_real_count(t):
 	# other_test roots get named, which is "all but one of each".
 	t.write("fmake.toml", """
 [target.same_b]
-root = "b/test/same_test.c"
+root = "n/a/test/same_test.c"
 
 [target.same_c]
-root = "c/test/same_test.c"
+root = "p/a/test/same_test.c"
 
 [target.other_e]
-root = "e/test/other_test.c"
+root = "n/d/test/other_test.c"
 """)
 	# Through `test', because these are test programs and a plain build
 	# does not build them -- which is the convention, and is also how the
@@ -40828,7 +40834,11 @@ def the_package_version_matches_the_program(t):
 		first = fh.readline()
 	m = re.match(r"\S+ \(([^)]+)\)", first)
 	check(m, f"cannot read a version from {first!r}")
-	packaged = m.group(1).split("-")[0]
+	# The whole version, `1.01-002' included: the package is native, so
+	# what follows the hyphen is fmake's build number and not a Debian
+	# revision. Cutting at the hyphen read 1.01-001 as 1.01 and failed
+	# against the program it described.
+	packaged = m.group(1)
 
 	with open(FMAKE) as fh:
 		src = fh.read()

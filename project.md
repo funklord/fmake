@@ -2981,13 +2981,19 @@ rather than code, and one lesson about testing.
 - ~~**Does `fmake --version` keep its content hash?**~~ **Settled
   2026-12-12 by the holder; see section 669.** It stays, on a second
   line of its own.
-- **The suite cannot be run by a session in this account (2026-11-23).**
-  A privacy plugin refuses to execute the suite, which carries the
-  holder's address in its copyright line beside reverse-domain fixture
-  names. Sessions are not to work around it. 233a06e (section 644) and the
-  path-fit fix (section 645) were checked by hand, case shapes and
-  mutation, not by the suite. The holder's to settle: run the suite on
-  them, or allow the plugin to run it.
+- ~~**The suite cannot be run by a session in this account
+  (2026-11-23).**~~ **Gone by 2026-12-12.** Asked what in the suite
+  triggered the privacy plugin, a session found nothing does any more:
+  a no-match probe, the version case and the copyright case (which
+  prints the holder's address) all ran unrefused, and the full suite ran
+  at `-j4` in 14 minutes. The refusal's text was lost with its
+  transcript, so the cause was never established; if it returns, record
+  that text here first. The first full run since covered sections 644 to
+  669 and found three faults in them, fixed with this entry: the case
+  for repeated target names used per-module test directories, which
+  section 668 now names rather than refuses; the version case cut
+  `1.01-001` at the hyphen; and `_version_tuple` (section 662) called a
+  local `build`, shadowing the function. 870 cases, all passing after.
 
 ---
 
@@ -50677,6 +50683,12 @@ would both be `a_x_test` and so are still refused. `a/test` beside
 `a/tests` is no control, because section 629 already names those `test`
 and `tests`. The suite was not run (section 15). Checked by hand: green
 with this, and 1.01 refuses the first half.
+
+The full suite, run once it could be again, found that section 394's
+case for repeated names used exactly this shape -- `a/test`, `b/test`,
+`c/test` -- and so now met a guess, not the refusal it asserts. Its
+fixture puts one module name under three parents (`m/a/test`,
+`n/a/test`), a clash neither guess settles.
 
 ## 669. The content hash on a line of its own
 

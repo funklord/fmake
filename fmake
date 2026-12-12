@@ -2060,12 +2060,12 @@ def _version_tuple(s):
     fmake at any build number met every `needs' there is -- a later
     release's included. A release is its own build 0.
     """
-	release, _, build = str(s).partition("-")
+	release, _, build_number = str(s).partition("-")
 	out = []
 	for part in release.split("."):
 		out.append((0, int(part)) if part.isdigit() else (1, 0))
-	out.append((0, int(build)) if build.isdigit()
-	           else (0, 0) if not build else (1, 0))
+	out.append((0, int(build_number)) if build_number.isdigit()
+	           else (0, 0) if not build_number else (1, 0))
 	return tuple(out)
 
 
