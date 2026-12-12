@@ -17958,6 +17958,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		     f"({', '.join(sorted(t.name for t in optional)[:3])}"
 		     f"{', ...' if n > 3 else ''}, default = false in {CONF_FILE}); "
 		     f"`fmake NAME` builds one")
+		# Everything here is kept for when it is named: the bare run has
+		# done what it was asked, and says so above. Without this it went
+		# on to "no target could be built" and exited 1, which is a
+		# failure report about a tree that is exactly as configured.
+		if not wanted:
+			return 0
 
 	# The programs this invocation left alone, named for the same reason the
 	# held tests are: so that the report below does not call their roots
@@ -24896,7 +24902,16 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 	for t in targets:
 		if t.test:
 			by_group.setdefault(t.test_group, []).append(t)
-	a(f"default {' '.join(art(t.filename) for t in plain)}")
+	if plain:
+		a(f"default {' '.join(art(t.filename) for t in plain)}")
+	else:
+		# `default' with nothing after it is a syntax error to ninja, and
+		# leaving the statement out builds every edge -- the opposite.
+		# A tree whose every target is a test or default = false (section
+		# 661) builds nothing by default, so the default is a phony that
+		# needs nothing.
+		a("build fmake-nothing: phony")
+		a("default fmake-nothing")
 	for g in sorted(by_group):
 		members = sorted(by_group[g], key=lambda x: x.name)
 		a("")

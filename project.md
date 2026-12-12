@@ -2971,6 +2971,17 @@ rather than code, and one lesson about testing.
   wherever one Qt is installed, which is why the suite has always passed
   elsewhere -- and why the case that closed it skips there rather than
   reporting a pass it did not earn.
+- **Are examples software, for a bare run? (2026-12-12, the holder's.)**
+  The holder's rule of 2026-10-29 (build-and-commit.md, *A bare `make`
+  builds the software*) gives an example application a target of its
+  own, out of a bare build. fmake already recognises examples
+  (`looks_like_an_example`, section 296) and only declines to install
+  them: they are built so they cannot rot, and the README says so. Taking
+  them out of the bare run is one line beside section 661's key, and it
+  changes every tree that has an `example/`, so it is not done in
+  passing. Blocks: nothing else. Best guess: follow the rule, and keep
+  the not-rotting by `fmake examples` in `make check`. Whose: the
+  holder's, since it is a global rule against this document.
 - **The suite cannot be run by a session in this account (2026-11-23).**
   A privacy plugin refuses to execute the suite, which carries the
   holder's address in its copyright line beside reverse-domain fixture
@@ -50436,6 +50447,16 @@ stages `app` alone; the ejected `all:` reads `app`, `probe:` has a rule,
 and `make probe` builds it; ninja's `default app`. With the selection
 put back to `not t.test`, the bare run builds `probe`. With the ejected
 `all` put back, it reads `app probe`.
+
+**A tree with nothing to build by default** (found the same day, by
+the lens *what does the set's emptiness do*). A tree whose only program
+is `default = false` reported `no target could be built` and exited 1,
+about a tree that is exactly as configured. The bare run now ends with
+the line naming what it left, exit 0. The ejected `build.ninja` had
+`default` with nothing after it, which ninja refuses to parse, and
+leaving the statement out would build every edge. It now defaults to a
+phony that needs nothing. Both checks were red with the first version
+of this section and are in the same case.
 
 ## 662. 1.01, and a build number in a version
 

@@ -47360,6 +47360,26 @@ def a_target_kept_for_when_it_is_named(t):
 	check("build probe:" in nj.stdout,
 	      "build.ninja has no edge for the probe")
 
+	# A tree whose only program is kept for naming. The bare run has done
+	# what it was asked, and said so; it went on to "no target could be
+	# built" and exit 1. And ninja's `default' was left with nothing after
+	# it, which ninja refuses to parse.
+	os.unlink(os.path.join(t.dir, "app.c"))
+	for f in (app, probe):
+		if os.path.exists(f):
+			os.unlink(f)
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and "not built by default (probe" in out,
+	      f"a tree with nothing to build by default is reported as a "
+	      f"failure: {out}")
+	check(not os.path.exists(probe), f"the bare run built the probe: {out}")
+	nj = t.fmake("--eject", "ninja")
+	check("\ndefault fmake-nothing" in nj.stdout
+	      and not re.search(r"^default *$", nj.stdout, re.M),
+	      f"ninja's default names nothing: "
+	      f"{[l for l in nj.stdout.splitlines() if 'default' in l]}")
+
 
 # ---------------------------------------------------------------------------
 
