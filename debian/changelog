@@ -1,3 +1,10 @@
+fmake (1.01-006) unstable; urgency=medium
+
+  * An #error for a macro the tree expects its build to define names
+    the macro and where its value goes.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sun, 13 Dec 2026 00:32:18 +0100
+
 fmake (1.01-005) unstable; urgency=medium
 
   * [directory] in a root fmake.toml applies to every file of the tree,
