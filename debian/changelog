@@ -1,3 +1,15 @@
+fmake (1.01-010) unstable; urgency=medium
+
+  * A program named after its directory -- gui/main.c, agent/agent.c --
+    is <project>-<dir>, never a bare gui; a section keyed by the old name
+    still applies, and `fmake gui' says what it is called now.
+  * A header the tree's own build writes is named as such rather than
+    as a package, and a hundred lines about one cause are one line.
+  * --run on a file with no main(), and the refusal to overwrite a file
+    the build did not write, no longer end in a traceback.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sun, 13 Dec 2026 14:13:52 +0100
+
 fmake (1.01-009) unstable; urgency=medium
 
   * A header compiled out names the macro that opens it, a switch in the
