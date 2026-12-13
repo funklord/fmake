@@ -51255,3 +51255,46 @@ disabled. Seven submodule cases clone a fixture into `fresh` and run the
 program `fresh`; they now rename the clone's remote to `upstream`,
 since they are about fetching and not names. 244 cases on names,
 packaging, ejection and git, and all ten that clone, pass.
+
+## 681. A directory fmake.toml names and the tree has not made yet
+
+Found telling beerssh why a fresh clone does not build. Its fmake.toml
+puts `build-libssh/prefix/include` first on the include path and
+`-Lbuild-libssh/prefix/lib` on the link, so that the libssh its `make`
+patches and installs there wins over the system's; its README says
+`make && fmake` for that reason. In a `git archive` of beerssh at
+ea20600, built with 1.01-012, the prefix is absent. The compiler skips
+a missing `-I` silently, so the system's `libssh.h` answered, and seven
+files failed with errors such as *'ssh_session_export_transport' was not
+declared*. Nothing in fmake's output pointed at the line that explains
+them. The same copy, with make's prefix and vterm patch put in place,
+builds all six programs.
+
+**After a failure, each `include-dirs` entry and `-L` directory that
+fmake.toml names and that is not there gets one line**: *fmake.toml puts
+build-libssh/prefix/include on the path (include-dirs), and it is not
+there: if this tree's own build makes it, run that step first.* The line
+is printed on the summary of the ordinary build, the `fmake test` path,
+`compile_commands` mode and the path that builds no target at all.
+
+The line is printed only after a failure. A missing directory on a build
+that worked costs nothing. Any directory that a `[generate]` rule fills
+exists by the time the summary is printed.
+
+**Rejected: a warning up front.** It would fire on every tree that
+names a directory its build makes before it is needed, and it would be
+noise there.
+
+**Rejected: naming the step that makes the directory.** beerssh's
+Makefile reaches it through `LIBSSH_BUILD_DIR ?= build-libssh`. Section
+679 accepts only a rule whose target is the name, and a variable is not
+that evidence.
+
+beerssh's patched vterm is not caught. That patch changes files in place
+in a submodule, and nothing tells fmake those files differ from
+upstream's.
+
+Case `a_configured_directory_that_is_not_there_is_named` checks that
+both kinds of directory are named. Its control creates both directories
+and still fails, but without the line. The case fails with the helper
+disabled.

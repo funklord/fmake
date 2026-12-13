@@ -767,6 +767,32 @@ def name_broken(broken, vendored):
 		note(line)
 
 
+def name_absent_dirs(conf, root):
+	"""Directories fmake.toml puts on a path that are not there (section 681).
+
+    beerssh's fmake.toml names `build-libssh/prefix/include' first, and
+    `-Lbuild-libssh/prefix/lib', so that its patched libssh wins over the
+    system's -- a prefix its own `make' installs. In a fresh clone it is
+    not there, the compiler skips a missing -I without a word, the
+    system's libssh.h answers instead, and fmake printed seven `was not
+    declared' errors with nothing pointing at the line that explains
+    them. Said only after a failure: a missing directory on a build that
+    worked costs nothing, and one a [generate] rule fills exists by now.
+    """
+	named = [("include-dirs", d) for d in conf.project.get("include-dirs", [])]
+	named += [("ldflags", f[2:]) for f in conf.ldflags()
+	          if f.startswith("-L") and len(f) > 2]
+	seen = set()
+	for key, d in named:
+		full = d if os.path.isabs(d) else os.path.join(root, d)
+		if d in seen or os.path.isdir(full):
+			continue
+		seen.add(d)
+		note(f"{CONF_FILE} puts {d} on the path ({key}), and it is not "
+		     f"there: if this tree's own build makes it, run that step "
+		     f"first")
+
+
 def theirs_last(rels, vendored, of=lambda r: r):
 	"""This tree's own first, then the other projects', and the counts.
 
@@ -20023,6 +20049,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					    + "\n    a program needs a main() the compiler "
 					      "emits; @kind static, or nothing at all, makes "
 					      "such a file library material")
+				if broken:
+					name_absent_dirs(conf, root)
 				die("no target could be built")
 
 		forced = [units[f] for f in forced_rels if f in units]
@@ -21365,6 +21393,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		if rc == 0 and broken:
 			say()
 			warn(f"{len(broken)} file(s) did not compile")
+			name_absent_dirs(conf, root)
 			return 1
 		return rc
 	if args.explain:
@@ -21433,6 +21462,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		if broken:
 			say()
 			warn(f"{len(broken)} file(s) did not compile")
+			name_absent_dirs(conf, root)
 			return 1
 		return 0
 
@@ -22119,6 +22149,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			# with one error visible in the scroll and no file named
 			# anywhere.
 			name_broken(broken, vendored)
+			name_absent_dirs(conf, root)
 			return 1
 		say()
 		gui = {t.name for t in wanted
@@ -22133,6 +22164,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		say()
 		warn(f"{len(broken)} file(s) did not compile")
 		name_broken(broken, vendored)
+		name_absent_dirs(conf, root)
 
 	if failed:
 		say()
