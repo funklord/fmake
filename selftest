@@ -13575,6 +13575,96 @@ def a_second_make_deb_compiles_nothing_and_takes_debians_flags(t):
 
 
 @case
+def a_build_number_is_spelled_the_way_each_packager_accepts(t):
+	"""Section 672: `1.01-006' gave three packages that do not build.
+
+	The workspace's versions are `1.02' and `1.02-015' for a later build
+	of it (holder, 2026-12-10). An ejected ebuild came out as
+	`hello-1.01-006.ebuild' and an APKBUILD as `pkgver=1.01-006', and
+	neither Portage nor abuild accepts a hyphen there (`apk version -c
+	1.01-006': invalid). The ejected debian/ said `3.0 (native)', and
+	dpkg-source refuses a native version with a hyphen.
+
+	Each now uses its own idiom: `1.01_p6' for Gentoo and Alpine (it
+	sorts after 1.01 and before 1.02 in both, as `apk version -t' says),
+	with the real version kept for the tarball as MY_PV and _pkgver;
+	Debian keeps the version and gets source format 1.0. The control is
+	a release, `1.01', which must pass through untouched."""
+	t.write("hello.c", '#include <stdio.h>\nint main(void){ puts("v"); '
+	        'return 0; }\n')
+	shutil.copy("/usr/share/common-licenses/GPL-3",
+	            os.path.join(t.dir, "LICENSE"))
+	t.write("fmake.toml", """
+[project]
+name = "hello"
+
+[package]
+description = "Says v. A test fixture."
+maintainer = "Test Fixture <fixture@example.org>"
+
+[gentoo]
+category = "app-misc"
+src-uri = "https://example.org/hello-${PV}.tar.gz"
+
+[alpine]
+source = "https://example.org/hello-$pkgver.tar.gz"
+""")
+	def eject_all():
+		for kind in ("ebuild", "apk", "deb"):
+			r = t.fmake("--eject", kind)
+			check(r.returncode == 0,
+			      f"--eject {kind} failed: {r.stdout}{r.stderr}")
+		def read(rel):
+			with open(os.path.join(t.dir, rel)) as fh:
+				return fh.read()
+		return read
+
+	t.write("VERSION", "1.01-006\n")
+	read = eject_all()
+	eb = "gentoo/app-misc/hello/hello-1.01_p6.ebuild"
+	check(os.path.exists(os.path.join(t.dir, eb)),
+	      f"the ebuild is not named by a Portage version: "
+	      f"{os.listdir(os.path.join(t.dir, 'gentoo/app-misc/hello'))}")
+	e = read(eb)
+	for want in ('MY_PV="1.01-006"', 'S="${WORKDIR}/${PN}-${MY_PV}"',
+	             'SRC_URI="https://example.org/hello-${MY_PV}.tar.gz"'):
+		check(want in e, f"the ebuild lacks {want!r}, so it fetches or "
+		      f"unpacks the wrong tarball: {e}")
+	a = read("alpine/APKBUILD")
+	for want in ("pkgver=1.01_p6\n", "_pkgver=1.01-006\n",
+	             'source="https://example.org/hello-$_pkgver.tar.gz"',
+	             'builddir="$srcdir/$pkgname-$_pkgver"'):
+		check(want in a, f"the APKBUILD lacks {want!r}: {a}")
+	check(read("debian/source/format") == "1.0\n",
+	      "a native Debian package with a build number stays 3.0 "
+	      "(native), which dpkg-source refuses")
+	check(read("debian/changelog").startswith("hello (1.01-006)"),
+	      "the Debian version is not the one the program prints")
+
+	# The control: a release passes through.
+	for d in ("gentoo", "alpine", "debian"):
+		shutil.rmtree(os.path.join(t.dir, d))
+	t.write("VERSION", "1.01\n")
+	read = eject_all()
+	e = read("gentoo/app-misc/hello/hello-1.01.ebuild")
+	check("MY_PV" not in e and "${PV}" in e,
+	      f"a release's ebuild was rewritten: {e}")
+	a = read("alpine/APKBUILD")
+	check("pkgver=1.01\n" in a and "_pkgver" not in a,
+	      f"a release's APKBUILD was rewritten: {a}")
+	check(read("debian/source/format") == "3.0 (native)\n",
+	      "a release lost its native source format")
+
+	# Any other hyphen is no version these accept, and is refused.
+	shutil.rmtree(os.path.join(t.dir, "alpine"))
+	t.write("VERSION", "1.01-beta\n")
+	r = t.fmake("--eject", "apk")
+	check(r.returncode != 0 and "build number" in r.stdout + r.stderr,
+	      f"a version no packager accepts was written: "
+	      f"{r.stdout}{r.stderr}")
+
+
+@case
 def an_ebuild_is_ejected_in_gentoos_words(t):
 	"""Section 227's other emitter, proved by reading, and it says so.
 

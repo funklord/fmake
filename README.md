@@ -1430,6 +1430,15 @@ to build from it. A wrong version in a message misleads a reader, while a
 package carrying one ships a number belonging to another project, so those
 take it from the tree they were given or they stop.
 
+A later build of a release, `1.02-015`, is spelled the way each packager
+accepts it, since neither Portage nor abuild allows that hyphen: the
+ebuild and the APKBUILD say `1.02_p15`, which sorts after 1.02 and
+before 1.03, and keep `1.02-015` as `MY_PV` and `_pkgver` for the
+tarball's name and directory. In `[gentoo] src-uri` and `[alpine]
+source`, `${PV}` and `$pkgver` become those. A Debian package keeps
+`1.02-015`, the version the program prints, with source format `1.0`,
+because `3.0 (native)` refuses a hyphen.
+
 **`-flto` works with both compilers**, and the closure is unaffected —
 symbols are symbols. GCC's LTO objects are ordinary ELF; clang's are pure
 bitcode, which `nm` reads only where `LLVMgold.so` is installed as a BFD

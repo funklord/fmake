@@ -721,6 +721,7 @@ that had been green about nothing for five commits ·
 [669. The content hash on a line of its own](#669-the-content-hash-on-a-line-of-its-own)
 [670. A library's own defines, wherever it is vendored](#670-a-librarys-own-defines-wherever-it-is-vendored)
 [671. An #error for a missing macro says where its value goes](#671-an-error-for-a-missing-macro-says-where-its-value-goes)
+[672. A build number in each packager's spelling](#672-a-build-number-in-each-packagers-spelling)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50856,3 +50857,43 @@ its own config, and it has been told. Its gui and tui compile some of
 fuzznet's files with defines of their own, and now get fuzznet's on top.
 They built and linked, but whether flog logging in the gui is what
 fuzzypickles wants is its question.
+
+## 672. A build number in each packager's spelling
+
+The workspace's versions are `1.02`, and `1.02-015` for a later build of
+it (build-and-commit.md, holder 2026-12-10); fmake itself is at
+`1.01-006`. Measured on a fixture at `1.01-006`, all three ejected
+packages were invalid:
+
+- `--eject ebuild` wrote `hello-1.01-006.ebuild`. Gentoo's version
+  grammar (the package manager specification) allows a hyphen only
+  before `-rN`, the ebuild's own revision;
+- `--eject apk` wrote `pkgver=1.01-006`, and `apk version -c 1.01-006`
+  in an `alpine:3.21` container says invalid;
+- `--eject deb` wrote `3.0 (native)`, and `dpkg-source -b` refuses:
+  "native package version may not have a revision". fmake's own
+  `make deb` and `--release` build with `-b`, which skips that check, so
+  nothing here had met it.
+
+**What each now writes, each packager's own idiom.** Gentoo and Alpine
+spell a post-release build `_p`: `1.01_p6`. `apk version -t` orders
+1.01 < 1.01_p5 < 1.01_p6 < 1.02, and the specification orders `_p` the
+same way. The tarball keeps its real name, so the ebuild carries
+`MY_PV="1.01-006"` and `S="${WORKDIR}/${PN}-${MY_PV}"`, and the
+APKBUILD `_pkgver=1.01-006` with `builddir` on it. `${PV}` in `[gentoo]
+src-uri`, and `$pkgver` in `[alpine] source`, are rewritten to those,
+since the documented contract is that they name the tarball's version.
+Debian keeps `1.01-006`, which is what the program prints and what
+fmake's own `deb` target checks, and gets source format `1.0`, which
+`dpkg-source -b` builds. A release such as `1.01` passes through
+untouched. Any other hyphen (`1.01-beta`) is refused, since no spelling
+of it is one these accept and fmake will not invent one.
+
+Rejected: Gentoo's `-r6`, which is the ebuild's revision and not the
+program's, and for Debian `1.01+006`, which builds but makes the package
+version differ from the program's.
+
+Case `a_build_number_is_spelled_the_way_each_packager_accepts`, with a
+release as its control and the refusal. With the mapping disabled it
+fails. No Gentoo tool is on this machine, so the ebuild's version is
+checked against the specification's grammar, not by Portage.

@@ -26888,6 +26888,41 @@ def _deb_opt_append(cfg):
 	        ""]
 
 
+RE_BUILD_NUMBER_VERSION = re.compile(r"^(\d+(?:\.\d+)*)-(\d+)$")
+
+
+def packaging_versions(version):
+	"""`VERSION' as Gentoo and Alpine must spell it, and Debian's format.
+
+    Returns (gentoo/alpine version, Debian source format). A release
+    such as `1.02' passes through. A later build of it, `1.02-015' --
+    the workspace's scheme (build-and-commit.md, holder 2026-12-10) --
+    is not a version either Portage or abuild accepts: both allow a
+    hyphen only before their own revision (`-r15', `pkgrel'), and the
+    ebuild came out as `hello-1.01-006.ebuild', the APKBUILD as
+    `pkgver=1.01-006'. Both spell a post-release build `_p': `1.02_p15',
+    which sorts after 1.02 and before 1.03 in both, as dpkg sorts
+    `1.02-015'. The tarball keeps its real name, so the ebuild and the
+    APKBUILD carry the version as written for SRC_URI and the source
+    directory (section 672).
+
+    Debian keeps the version the program prints -- fmake's own `deb'
+    target compares the two -- but `3.0 (native)' refuses a version with
+    a hyphen ("native package version may not have a revision", from
+    dpkg-source), so such a version gets format `1.0', which builds.
+    Any other hyphen is refused: it is no version these accept and
+    fmake will not invent a spelling.
+    """
+	m = RE_BUILD_NUMBER_VERSION.match(version)
+	if m:
+		return f"{m.group(1)}_p{int(m.group(2))}", "1.0"
+	if "-" in version:
+		die(f"VERSION {version!r} has a hyphen but is not a release with "
+		    f"a build number (`1.02-015'), so it is no version Portage, "
+		    f"abuild or a native Debian package accepts")
+	return version, "3.0 (native)"
+
+
 def eject_deb(targets, closures, resolutions, root, conf, cfg, pkg,
               makefile, tools=()):
 	"""Write debian/ and the Makefile it builds with, into the tree."""
@@ -27197,7 +27232,8 @@ def eject_deb(targets, closures, resolutions, root, conf, cfg, pkg,
 	# ---- per package: .install, and the service glue as links
 	files = {"debian/control": control, "debian/rules": rules,
 	         "debian/changelog": changelog, "debian/copyright": copyright_,
-	         "debian/source/format": "3.0 (native)\n", "Makefile": makefile}
+	         "debian/source/format": packaging_versions(version)[1] + "\n",
+	         "Makefile": makefile}
 	links = {}
 	# Resolved the way `--install --prefix /usr' resolves them, which is
 	# the layout dh_install reads out of debian/tmp.
@@ -27471,6 +27507,13 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 		die(f"{CONF_FILE}: [gentoo] src-uri is needed, with ${{PV}} for the "
 		    f"version -- where a release tarball lives is a fact about the "
 		    f"project's hosting that nothing in a source tree states.")
+	# Section 672: a build number is no Portage version. The ebuild is
+	# named by `1.02_p15', and the tarball, which keeps its real name,
+	# is reached through MY_PV -- the Gentoo idiom for exactly this.
+	pv = packaging_versions(version)[0]
+	my_pv = version if pv != version else None
+	if my_pv:
+		src_uri = src_uri.replace("${PV}", "${MY_PV}")
 	targets = [t for t in targets if t.plain]
 	srcs = [u.rel for cl in closures.values() for u in cl.link]
 	short, _components = identify_license(root, srcs)
@@ -27531,6 +27574,8 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 	     "",
 	     f'DESCRIPTION="{_sh_dq(synopsis)}"',
 	     f'HOMEPAGE="{_sh_dq(conf.package.get("homepage", ""))}"',
+	     *([f'MY_PV="{my_pv}"', 'S="${WORKDIR}/${PN}-${MY_PV}"', ""]
+	       if my_pv else []),
 	     f'SRC_URI="{src_uri}"',
 	     "",
 	     f'LICENSE="{gentoo_expression(short)}"',
@@ -27594,7 +27639,7 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 	               f'\t</maintainer>\n' if m else "")
 	            + '</pkgmetadata>\n')
 	pkgdir = os.path.join("gentoo", category, name)
-	files = {os.path.join(pkgdir, f"{name}-{version}.ebuild"): ebuild,
+	files = {os.path.join(pkgdir, f"{name}-{pv}.ebuild"): ebuild,
 	         os.path.join(pkgdir, "metadata.xml"): metadata,
 	         "Makefile": makefile}
 	files.update(acct_files)
@@ -27604,8 +27649,8 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 		with open(full, "w", encoding="utf-8") as fh:
 			fh.write(text)
 		print(f"{GREEN('->')} {rel}")
-	info(f"wrote an ebuild for {category}/{name}-{version}; copy gentoo/ "
-	     f"into an overlay and run `ebuild {name}-{version}.ebuild manifest'")
+	info(f"wrote an ebuild for {category}/{name}-{pv}; copy gentoo/ "
+	     f"into an overlay and run `ebuild {name}-{pv}.ebuild manifest'")
 	return 0
 
 
@@ -27740,6 +27785,14 @@ def eject_apkbuild(targets, closures, resolutions, root, conf, cfg, pkg,
 		subpackages.append("$pkgname-openrc")
 	tests = [t for t in closures if t.test]
 	source = conf.alpine.get("source") or "$pkgname-$pkgver.tar.gz"
+	# Section 672: `1.02-015' is no abuild pkgver. It is `1.02_p15', and
+	# `_pkgver' -- an APKBUILD's own convention for an upstream spelling
+	# -- names the tarball and the directory it unpacks to.
+	apk_ver = packaging_versions(version)[0]
+	upstream = version if apk_ver != version else None
+	if upstream:
+		source = (source.replace("${pkgver}", "${_pkgver}")
+		                .replace("$pkgver", "$_pkgver"))
 	# Contributor and Maintainer first, where every APKBUILD keeps them
 	# and where abuild's tooling looks for the second.
 	lines = [f"# Contributor: {maint}",
@@ -27748,7 +27801,8 @@ def eject_apkbuild(targets, closures, resolutions, root, conf, cfg, pkg,
 	         "# beside alpine/, which needs make and a compiler and nothing",
 	         "# from fmake.",
 	         f"pkgname={name}",
-	         f"pkgver={version}",
+	         f"pkgver={apk_ver}",
+	         *([f"_pkgver={upstream}"] if upstream else []),
 	         "pkgrel=0",
 	         f'pkgdesc="{_sh_dq(synopsis)}"',
 	         f'url="{_sh_dq(conf.package.get("homepage", ""))}"',
@@ -27774,7 +27828,8 @@ def eject_apkbuild(targets, closures, resolutions, root, conf, cfg, pkg,
 			lines.append(f'{key}="{" ".join(names)}"')
 	lines += ['subpackages="' + " ".join(subpackages) + '"',
 	          f'source="{source}"',
-	          'builddir="$srcdir/$pkgname-$pkgver"']
+	          'builddir="$srcdir/$pkgname-$'
+	          + ("_pkgver" if upstream else "pkgver") + '"']
 	if not tests:
 		lines.append('options="!check"')
 	lines += ["",
