@@ -723,6 +723,7 @@ that had been green about nothing for five commits ·
 [671. An #error for a missing macro says where its value goes](#671-an-error-for-a-missing-macro-says-where-its-value-goes)
 [672. A build number in each packager's spelling](#672-a-build-number-in-each-packagers-spelling)
 [673. A missing header in the tree's own directory is not a package](#673-a-missing-header-in-the-trees-own-directory-is-not-a-package)
+[674. A compiled-out header names the macro that opens it](#674-a-compiled-out-header-names-the-macro-that-opens-it)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50934,3 +50935,33 @@ can say without guessing.
 
 Case `a_missing_header_in_a_directory_of_the_tree_is_not_a_package`,
 with `sys/` as the control. With the helper disabled it fails.
+
+## 674. A compiled-out header names the macro that opens it
+
+Lua 5.4.7, from its release tarball with no `fmake.toml`, builds under
+fmake: `lua` and `luac`, linked with `-lm`, and `lua` runs. Its Makefile
+passes `-DLUA_USE_LINUX`, which fmake cannot know, so four notes said a
+header was behind a conditional the preprocessor did not take, and each
+ended "pass -DMACRO with --cflags". The source names the macro in every
+case -- `#if defined(LUA_USE_READLINE)` around `<readline/readline.h>`,
+`LUA_USE_POSIX` around `<sys/wait.h>` and `<unistd.h>`, `LUA_USE_DLOPEN`
+around `<dlfcn.h>` -- and the scan had already recorded each condition
+(`include_guards`, for the platform filter of section 40's report).
+
+**Now** `guard_macros` reads that record, innermost condition first,
+and the note says "the source opens it with LUA_USE_READLINE defined"
+and puts the name into both remedies. Taking them -- `--cflags
+"-DLUA_USE_POSIX -DLUA_USE_DLOPEN -DLUA_USE_READLINE"` -- linked
+readline by symbol and the program ran.
+
+Only the positive forms are read: `#ifdef X`, an unnegated `defined(X)`,
+a bare `#if X`. An `#ifndef` or an `#else` is opened by a macro *not*
+being defined, so `-DX` would close it; `#if X >= 3` is a comparison
+`-DX` does not answer; a lowercase name (`lua_readline`) is a header's
+own switch; a platform macro is already filtered out. Where nothing is
+left, the note keeps its old wording. Up to three names, joined with
+"or", where one condition names several.
+
+Case `a_compiled_away_header_names_the_macro_that_opens_it`, with an
+`#else` not taken as the control. With `guard_macros` returning nothing
+it fails.

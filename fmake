@@ -14341,6 +14341,37 @@ def preprocessed_headers(cl):
 	return out
 
 
+RE_GUARD_POSITIVE = re.compile(
+    r"(?<![!\w])defined\s*\(?\s*([A-Z_][A-Z0-9_]*)\b|^ifdef\s+([A-Z_][A-Z0-9_]*)\b"
+    r"|^(?:if|elif)\s+([A-Z_][A-Z0-9_]*)\s*$")
+
+
+def guard_macros(guard):
+	"""The macros whose definition would have opened an include, innermost
+	first, or [] where the guard does not say.
+
+    `include_guards' records the conditions; the advice for a compiled-out
+    header said "-DMACRO" while the source names the macro. Lua's lua.c
+    holds <readline/readline.h> under `#if defined(LUA_USE_READLINE)',
+    and fmake's note named no macro at all. Only the positive forms are
+    read -- `#ifdef X', `defined(X)' unnegated, a bare `#if X' -- since
+    `#ifndef X' and an `#else' are opened by NOT defining something, and
+    `#if X >= 3' is a comparison that -DX would not answer. Lowercase
+    names are a header's own switches, not a build's.
+    """
+	out = []
+	for part in reversed(re.split(r" && (?=!*(?:if|ifdef|ifndef|elif)\b)",
+	                              guard)):
+		part = re.sub(r"/\*.*?\*/|//.*$", "", part).strip()
+		if part.startswith(("!", "ifndef")):
+			continue
+		for m in RE_GUARD_POSITIVE.finditer(part):
+			name = next(g for g in m.groups() if g)
+			if name not in out and not RE_PLATFORM_MACRO.search(name):
+				out.append(name)
+	return out
+
+
 def compiled_away_includes(cl, opened, incdirs):
 	"""System includes the scan saw, the preprocessor never opened, and the
 	machine actually has. Returns [(where, header)].
@@ -20780,6 +20811,19 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# so the program is built, is smaller than it should be, and says
 		# so nowhere. There is no error to notice and no symbol to miss.
 		told, told_files = set(), set()
+		# What the source says would have opened each include, so the
+		# remedy can name the macro rather than say MACRO.
+		guard_of = {}
+		for t in wanted:
+			for u in closures[t].link:
+				for _line, _text in (u.scan.get("inc_guards")
+				                     or {}).items():
+					guard_of[f"{u.rel}:{_line}"] = _text
+
+		def _macro_words(where):
+			names = guard_macros(guard_of.get(where, ""))[:3]
+			return names, (" or ".join(names) if names else "MACRO")
+
 		for t in wanted:
 			gone = resolutions[t].get("compiled_away") or {}
 			for lib, (module, where, header) in sorted(gone.items()):
@@ -20787,12 +20831,17 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					continue
 				told.add((where, header))
 				told_files.add(where.rsplit(":", 1)[0])
+				names, _m = _macro_words(where)
+				_m1 = names[0] if names else "MACRO"
 				warn(f"{where}: {header} is behind a conditional the "
 				     f"preprocessor did not take, so {module} was not "
-				     f"linked -- if a feature macro should have turned it "
-				     f"on, say so next to the include with "
-				     f"'@pkg_optional {module} defines MACRO', or pass "
-				     f"-DMACRO with --cflags")
+				     f"linked -- "
+				     + (f"the source opens it with {_m} defined; "
+				        if names else
+				        "if a feature macro should have turned it on, ")
+				     + f"say so next to the include with "
+				     f"'@pkg_optional {module} defines {_m1}', or pass "
+				     f"-D{_m1} with --cflags")
 
 		# The same finding for a header no package could be attributed to.
 		# Reported second and worded differently, because there is no
@@ -20822,11 +20871,16 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			more = (f" and {len(hits) - 1} other header"
 			        f"{'' if len(hits) == 2 else 's'}" if len(hits) > 1
 			        else "")
+			names, _m = _macro_words(where)
+			_m1 = names[0] if names else "MACRO"
 			warn(f"{where}: {header}{more} on this machine but behind a "
-			     f"conditional the preprocessor did not take -- if a "
-			     f"feature macro should have turned it on, say so with "
-			     f"'@pkg_optional PACKAGE defines MACRO', or pass "
-			     f"-DMACRO with --cflags")
+			     f"conditional the preprocessor did not take -- "
+			     + (f"the source opens it with {_m} defined; "
+			        if names else
+			        "if a feature macro should have turned it on, ")
+			     + f"say so with "
+			     f"'@pkg_optional PACKAGE defines {_m1}', or pass "
+			     f"-D{_m1} with --cflags")
 
 	# ---- explain or link ----------------------------------------------
 	# What widening discovered, to start from next time -- but not what it
