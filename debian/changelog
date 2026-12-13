@@ -1,3 +1,12 @@
+fmake (1.01-011) unstable; urgency=medium
+
+  * A [target.*] section keyed by a program's old directory name still
+    gets <project>-<dir> when it also states a root.
+  * __CYGWIN32__ and other old platform macros are no longer offered as
+    a feature to define.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sun, 13 Dec 2026 15:29:19 +0100
+
 fmake (1.01-010) unstable; urgency=medium
 
   * A program named after its directory -- gui/main.c, agent/agent.c --
