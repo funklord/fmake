@@ -23755,6 +23755,33 @@ def a_missing_header_in_a_directory_of_the_tree_is_not_a_package(t):
 
 
 @case
+def many_programs_skipped_for_one_cause_are_one_line(t):
+	"""Every hal9001 example includes the header its Kconfig step
+	writes, and fmake printed `X skipped: X/main.c did not compile'
+	twenty-one times under the one note that already named the cause.
+	Past three they are one line; three or fewer, and -v, keep a line
+	each."""
+	for n in ("a", "b", "c", "d", "e"):
+		t.write(f"{n}.c", "#include \"gone.h\"\nint main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("5 programs skipped, their roots did not compile: a, b, c, d, e"
+	      in out, f"five skips should be one line: {out}")
+	check("a skipped:" not in out, f"and not five: {out}")
+	r = t.fmake("-v")
+	out = r.stdout + r.stderr
+	check(all(f"{n} skipped: {n}.c did not compile" in out
+	          for n in "abcde"), f"-v names each: {out}")
+	for n in ("c", "d", "e"):
+		os.remove(os.path.join(t.dir, f"{n}.c"))
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("a skipped: a.c did not compile" in out
+	      and "programs skipped" not in out,
+	      f"two skips keep a line each: {out}")
+
+
+@case
 def an_unrelated_error_gets_no_platform_advice(t):
 	"""A wrong remedy costs more than none -- section 31, and this is where it
 	would land, since a compile failure is read by someone already stuck."""
@@ -39072,6 +39099,32 @@ int main(void){ return greet() == 7 ? 0 : 1; }
 	check(got.returncode == 0,
 	      "the consumer broke when the library moved, so the library did "
 	      f"not name itself: {got.stderr.strip()[:160]}")
+
+
+@case
+def many_foreign_archives_are_one_line_per_architecture(t):
+	"""hal9001's vendored esp-idf carries 101 prebuilt xtensa and riscv
+	archives, and a host build said two lines about each -- 202 lines
+	above the one fault that mattered. Past three, one line per
+	architecture with where they are; -v names each."""
+	if not _cross_available():
+		raise Skip(_cross_reason())
+	for n in ("a", "b", "c", "d"):
+		_vendor(t, f"vendor/{n}/lib{n}x.a", f"{n}x",
+		        f"int {n}x(void){{ return 1; }}\n")
+	t.write("fmake.toml",
+	        f'[toolchain]\ncc = "{CROSS_CC}"\narch = "aarch64"\n')
+	t.write("main.c", "int main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("4 prebuilt archives and objects are for another architecture"
+	      in out, f"four foreign archives should be one warning: {out}")
+	check("vendor/a, vendor/b, vendor/c and 1 more directory" in out,
+	      f"where they are should be said: {out}")
+	check("but this build is" not in out, f"and not four: {out}")
+	r = t.fmake("-v")
+	out = r.stdout + r.stderr
+	check(out.count("but this build is") == 4, f"-v names each: {out}")
 
 
 @case

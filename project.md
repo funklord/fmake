@@ -727,6 +727,7 @@ that had been green about nothing for five commits ·
 [675. A switch in the tree's own header is reported too](#675-a-switch-in-the-trees-own-header-is-reported-too)
 [676. An undeclared call names the guard on the header that declares it](#676-an-undeclared-call-names-the-guard-on-the-header-that-declares-it)
 [677. A program named after its directory carries the project's name](#677-a-program-named-after-its-directory-carries-the-projects-name)
+[678. A hundred lines about one cause are one line](#678-a-hundred-lines-about-one-cause-are-one-line)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51121,3 +51122,28 @@ since a directory-named program no longer meets that collision:
 directory carries the project's name*. Not an alias: two names for one
 target is the ambiguity `[target.*]` keys already have to resolve, and a
 refusal that names the answer costs one retype.
+
+## 678. A hundred lines about one cause are one line
+
+Found by building hal9001 once section 677 let it plan: it printed 351 lines for one missing header. Two
+messages written for the single case repeated per file:
+
+- **A prebuilt archive for another architecture** got a warning and a
+  note each: 202 lines for esp-idf's 101 xtensa and riscv archives. Past
+  three it is one warning, one line per architecture with up to three of
+  its directories, and *-v names each*.
+- **`X skipped: X/main.c did not compile`**, 21 times under the note
+  that had already named the cause once with the files it reached. Past
+  three the program names go on one line, eight shown; `-v` keeps a line
+  each.
+
+Three or fewer keep the old form, because there the per-file line is
+the whole message and the cases that pin it read it. hal9001's output
+went from 351 lines to 133, with the missing header on screen.
+
+Cases `many_foreign_archives_are_one_line_per_architecture` (a cross
+build with four host archives; skipped without a cross compiler) and
+`many_programs_skipped_for_one_cause_are_one_line`, both checking `-v`,
+the second the three-or-fewer form too (the one-archive form stays
+pinned by `a_foreign_archive_is_refused_by_name`). Each fails with its
+threshold raised.

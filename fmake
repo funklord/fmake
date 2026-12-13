@@ -19628,6 +19628,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		if (archives or prebuilt) and not vetted:
 			vetted = True
 			keep_a, keep_p = [], []
+			foreign = []
 			for a in archives + prebuilt:
 				# `object_identity' on both sides. This read
 				# `elf_identity' while the target's identity became
@@ -19639,10 +19640,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				# fixture then reported that nothing was displaced.
 				got = object_identity(a.obj)
 				if target_ident and got and got != target_ident:
-					warn(f"{a.rel} is {describe_identity(got)}, but this "
-					     f"build is {describe_identity(target_ident)}")
-					note("not using it; anything it defines will be reported "
-					     "as missing")
+					foreign.append((a.rel, describe_identity(got)))
 					# Kept so the failure below does not then say nothing
 					# here defines them, eight lines after naming what
 					# does.
@@ -19651,6 +19649,36 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					continue
 				(keep_a if a.archive else keep_p).append(a)
 			archives, prebuilt = keep_a, keep_p
+			# Two lines per file was right for the one host archive left
+			# in a cross tree it was written for, and 202 lines in hal9001,
+			# whose vendored esp-idf carries 101 prebuilt xtensa and riscv
+			# archives: the one fault that mattered -- a missing generated
+			# header -- sat a screen above them. Past three, one line per
+			# architecture with the directories they are in, and -v for
+			# every file.
+			_this = describe_identity(target_ident) if foreign else ""
+			if foreign and (len(foreign) <= 3 or VERBOSE):
+				for _r, _id in foreign:
+					warn(f"{_r} is {_id}, but this build is {_this}")
+				note("not using "
+				     + ("it; anything it defines" if len(foreign) == 1
+				        else "them; anything they define")
+				     + " will be reported as missing")
+			elif foreign:
+				warn(f"{len(foreign)} prebuilt archives and objects are "
+				     f"for another architecture, and this build is "
+				     f"{_this}:")
+				_by = {}
+				for _r, _id in foreign:
+					_by.setdefault(_id, []).append(os.path.dirname(_r) or ".")
+				for _id, _dirs in sorted(_by.items()):
+					_u = sorted(set(_dirs))
+					note(f"{len(_dirs)} {_id}, in {', '.join(_u[:3])}"
+					     + (f" and {len(_u) - 3} more director"
+					        f"{'y' if len(_u) == 4 else 'ies'}"
+					        if len(_u) > 3 else ""))
+				note("not using them; anything they define will be "
+				     "reported as missing; -v names each")
 		pool = pool + archives + prebuilt
 
 		def _root_unit(t):
@@ -19760,6 +19788,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 
 		# confirm main() against the symbol tables now that objects exist
 		if not args.dry_run:
+			_unbuilt = []
 			for t in list(wanted):
 				# Asked of the unit this target actually roots. A target
 				# with its own defines compiles a second object out of the
@@ -19773,7 +19802,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					why = (f"{t.rel} did not compile" if not root_unit.variant
 					       else f"{t.rel} did not compile with this "
 					            f"target's own defines")
-					warn(f"{t.name} skipped: {why}")
+					_unbuilt.append((t.name, why))
 					skipped.append((t.name, why))
 					wanted.remove(t)
 					continue
@@ -19836,6 +19865,20 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					nomain[t.rel] = main_stamp(t.rel)
 					mirage.append(t.rel)
 					wanted.remove(t)
+			# One line per program was right for the one whose root broke,
+			# and twenty-one in hal9001, where every example includes the
+			# one header its Kconfig step writes: the cause was already
+			# named above, once, with the files it reached. Past three the
+			# names go on one line, and -v keeps a line each.
+			if _unbuilt and (len(_unbuilt) <= 3 or VERBOSE):
+				for _n, _why in _unbuilt:
+					warn(f"{_n} skipped: {_why}")
+			elif _unbuilt:
+				_ns = [n for n, _w in _unbuilt]
+				warn(f"{len(_ns)} programs skipped, their roots did not "
+				     f"compile: {', '.join(_ns[:8])}"
+				     + (f" and {len(_ns) - 8} more" if len(_ns) > 8 else "")
+				     + "; -v names each file")
 			if not wanted:
 				# Only where a mirage caused the emptiness, and only where
 				# the next pass could do better. Two ways this was wrong
