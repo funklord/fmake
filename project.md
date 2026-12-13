@@ -730,6 +730,7 @@ that had been green about nothing for five commits ·
 [678. A hundred lines about one cause are one line](#678-a-hundred-lines-about-one-cause-are-one-line)
 [679. A header the tree's own build writes is not a package](#679-a-header-the-trees-own-build-writes-is-not-a-package)
 [680. The project's name is the checkout's, not its directory's](#680-the-projects-name-is-the-checkouts-not-its-directorys)
+[681. A directory fmake.toml names and the tree has not made yet](#681-a-directory-fmaketoml-names-and-the-tree-has-not-made-yet)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
