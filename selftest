@@ -514,7 +514,9 @@ def a_program_named_after_its_directory_carries_the_project_name(t):
 	"""
 	t.write("fmake.toml", '[project]\nname = "demo"\n\n'
 	        '[target.cli]\nname = "democli"\n\n'
-	        '[target.gui]\ndefines = ["GUI_MARK=3"]\n')
+	        '[target.gui]\ndefines = ["GUI_MARK=3"]\n\n'
+	        # hull's shape: keyed by the old name, with a root, for flags.
+	        '[target.probe]\nroot = "probe/probe.c"\n')
 	t.write("gui/main.c", "int main(void){ return GUI_MARK; }\n")
 	t.write("cli/main.c", "int main(void){ return 0; }\n")
 	t.write("demo-agent/main.c", "int main(void){ return 0; }\n")

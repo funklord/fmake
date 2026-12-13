@@ -17753,6 +17753,18 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				name = by_root[rel]
 				t = Target(rel, root, ann, conf.target(name))
 				t.name = t.conf.get("name", name)
+				# A key that is only the name fmake used to infer -- hull's
+				# `[target.agent] root = "agent/agent.c"', there for its
+				# ldflags -- addresses the program, as section 677 promises
+				# for a key without `root'; it does not choose `agent'. A
+				# key differing from the old inference is a rename, and
+				# stays one.
+				_qual = (None if ann.scalar("target") or
+				         t.conf.get("name") or t.conf.get("target")
+				         else project_qualified_name(rel, project_name))
+				if (_qual and t.kind == "exe"
+				        and name == default_name(rel, root)):
+					t.name = _qual
 			else:
 				# Section 677: a program named after its directory takes the
 				# project's name in front. A section keyed by the old name

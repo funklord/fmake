@@ -51135,6 +51135,18 @@ since a directory-named program no longer meets that collision:
 `a_project_name_that_prefixes_a_target_still_qualifies_it` and
 `a_name_moved_off_a_directory_offers_the_lines_that_keep_it`.
 
+**A key that also states `root` was missed.** Checking whether hull's
+`name = "hull-agent"` had become redundant (2026-12-13), the plan without
+it built `agent`, renamed `hull_agent` around its directory: hull's
+section is `[target.agent] root = "agent/agent.c"` with `ldflags`, and a
+section with a `root` took its key as the program's name, which is the
+rename mechanism fuzznet's `node_provision_test` relies on. A key equal
+to the name fmake used to infer is now read as addressing the program,
+and the qualified name applies; a key that differs is still a rename.
+With it, hull, netcfgd and respec plan identically without their `name`
+lines. The naming case gained `[target.probe] root = "probe/probe.c"`,
+which fails without the fix; 151 cases on roots, stanzas and names pass.
+
 **The old name on the command line** is answered with the new one.
 `fmake gui`, typed from habit or from a script written before this, got
 `no target 'gui'. Available: ...` and a list to search; it now says
