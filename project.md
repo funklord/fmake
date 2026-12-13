@@ -731,6 +731,7 @@ that had been green about nothing for five commits ·
 [679. A header the tree's own build writes is not a package](#679-a-header-the-trees-own-build-writes-is-not-a-package)
 [680. The project's name is the checkout's, not its directory's](#680-the-projects-name-is-the-checkouts-not-its-directorys)
 [681. A directory fmake.toml names and the tree has not made yet](#681-a-directory-fmaketoml-names-and-the-tree-has-not-made-yet)
+[682. A library the configuration names and the linker cannot find](#682-a-library-the-configuration-names-and-the-linker-cannot-find)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51299,3 +51300,31 @@ Case `a_configured_directory_that_is_not_there_is_named` checks that
 both kinds of directory are named. Its control creates both directories
 and still fails, but without the line. The case fails with the helper
 disabled.
+
+## 682. A library the configuration names and the linker cannot find
+
+Found in the same pass as section 681, which looked at what else
+fmake.toml can name that is not there. `libs = ["nosuchlib"]` failed the
+link, as it should. ld's own line, *cannot find -lnosuchlib*, was
+printed, but fmake's ending was *name the missing libraries with
+--ldflags*. That advice is for a library fmake had to guess, and here
+the reader named it, so it pointed at the wrong remedy.
+
+When a link fails and no earlier ending applies, each library named by
+`libs` or `@libs` for a failed target is looked up:
+
+- in the `-L` directories that the configuration adds;
+- by asking the compiler with `-print-file-name=lib<name><suffix>`, for
+  `.so`, `.a`, `.dylib`, `.tbd`, `.dll.a` and `.lib`.
+
+Measured with gcc 14 and clang, `-print-file-name` does not search the
+`-L` directories, which is why they are looked in directly. A library
+that neither lookup finds is named: *fmake.toml or an @libs line names
+nosuchlib, and no libnosuchlib is on the linker's path: install what
+provides it, or put its directory on the path with -L in ldflags*. That
+line takes the place of the --ldflags ending. A compiler that cannot be
+asked accuses nothing.
+
+Case `a_named_library_the_linker_cannot_find_is_named`. Its control puts
+the library in a `-L` directory that the configuration names, and the
+build links with no such line. The case fails with the lookup disabled.

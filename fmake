@@ -793,6 +793,53 @@ def name_absent_dirs(conf, root):
 		     f"first")
 
 
+LIB_FILE_SUFFIXES = (".so", ".a", ".dylib", ".tbd", ".dll.a", ".lib")
+
+
+def name_unfound_libs(targets, cfg, ldflags, root):
+	"""Libraries the configuration names that the link cannot find.
+
+    Section 682. `libs = ["nosuchlib"]' failed the link with ld's
+    `cannot find -lnosuchlib' and fmake's ending, `name the missing
+    libraries with --ldflags' -- advice about a library fmake had to
+    guess, given for one the reader had named. Asked of the compiler,
+    which knows its own search path, and of the -L directories the
+    configuration adds, which `-print-file-name' does not search.
+    Measured with gcc 14 and clang: neither honours -L there.
+    """
+	dirs = [f[2:] for f in ldflags if f.startswith("-L") and len(f) > 2]
+	dirs = [d if os.path.isabs(d) else os.path.join(root, d) for d in dirs]
+
+	def found(lib):
+		for suffix in LIB_FILE_SUFFIXES:
+			name = f"lib{lib}{suffix}"
+			if any(os.path.exists(os.path.join(d, name)) for d in dirs):
+				return True
+			try:
+				r = subprocess.run([cfg.driver(False), *cfg.probe_flags,
+				                    f"-print-file-name={name}"],
+				                   capture_output=True, text=True,
+				                   timeout=30)
+			except (OSError, subprocess.TimeoutExpired):
+				return True  # cannot ask, so do not accuse
+			if os.sep in r.stdout.strip():
+				return True
+		return False
+
+	missing = []
+	for t in targets:
+		for lib in t.declared_libs:
+			if lib in missing or not re.fullmatch(r"[A-Za-z0-9_.+-]+", lib):
+				continue
+			if not found(lib):
+				missing.append(lib)
+	for lib in missing:
+		note(f"{CONF_FILE} or an @libs line names {lib}, and no lib{lib} "
+		     f"is on the linker's path: install what provides it, or put "
+		     f"its directory on the path with -L in ldflags")
+	return bool(missing)
+
+
 def theirs_last(rels, vendored, of=lambda r: r):
 	"""This tree's own first, then the other projects', and the counts.
 
@@ -22604,6 +22651,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			            "ar", cfg.ar_configured)) else "")
 			     + ", so check that it can write the output and read "
 			       "every object named above")
+		elif name_unfound_libs([t for t in wanted
+		                        if t.filename in {f[0] for f in failed}],
+		                       cfg, conf.ldflags(), root):
+			pass
 		else:
 			note("name the missing libraries with --ldflags, or build only "
 			     "the targets you want")
