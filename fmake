@@ -15187,8 +15187,11 @@ def project_qualified_name(rel, project):
 	# `agent/agent.c' is the directory's name too, said twice: hull's
 	# fmake.toml renamed it to `hull-agent' by hand for the reason `gui'
 	# was. A file named for some OTHER directory is still its own name.
-	if stem != "main" and os.path.basename(rel) not in CRATE_ROOTS \
-	        and stem != base:
+	# A crate root is not in it: its directory is the crate's `[package]
+	# name', and Cargo installs the crate's program under exactly that
+	# name, so it is the author's choice rather than a role.
+	if os.path.basename(rel) in CRATE_ROOTS \
+	        or (stem != "main" and stem != base):
 		return None
 	if not base or not project or base == project \
 	        or base.startswith((project + "-", project + "_")):

@@ -51026,9 +51026,9 @@ the lookup disabled it fails.
 
 ## 677. A program named after its directory carries the project's name
 
-**The rule.** A program whose name comes from its directory -- a `main.c`,
-`main.cpp` or crate root under `gui/`, `src/publish/`, `example/blink/`
--- is called `<project>-<dir>`: `netcfgd-gui`, `bbq-predictor-publish`,
+**The rule.** A program whose name comes from its directory -- a `main.c`
+or `main.cpp` under `gui/`, `src/publish/`, `example/blink/` -- is called
+`<project>-<dir>`: `netcfgd-gui`, `bbq-predictor-publish`,
 `hal9001-blink`. The copyright holder settled section 15's bullet on
 2026-12-13: *"we can't use a generic name like gui"*. A directory's name
 is a role inside the tree, and `$bindir` is shared with every other
@@ -51055,6 +51055,13 @@ overrides here spelled `<project>-<dir>` by hand.
   `<project>-x` or `<project>_x` -- so `hull-agent/main.c` is not
   `hull-hull-agent`. A bare prefix is not that test (section 15's `t`
   swallowing `test`), so `hullx/` would still be qualified.
+- **A Rust crate root.** `crates/alpha/src/lib.rs` or `main.rs` is
+  named after `alpha`, and that directory is the crate's `[package]
+  name` -- measured across netcfgd's nineteen crate roots -- which Cargo
+  installs the crate's program as, unqualified. It is the author's
+  choice of a program name, not a role inside the tree. Found by the
+  full suite: `two_library_crates_are_not_both_called_lib` expects
+  `alpha`.
 - **A library.** Its name is an interface -- `-lname`, its `.pc`, a
   crate's identifier, where a hyphen is not even legal -- so only a
   program is renamed.

@@ -31662,7 +31662,10 @@ def the_stanza_an_ambiguity_prints_can_be_taken_verbatim(t):
 	out = r.stdout + r.stderr
 	check(r.returncode != 0 and "put this in fmake.toml" in out,
 	      f"the fixture must reach the ambiguity offer: {out}")
-	check("would be built as a, which is a directory" in out,
+	# Invented since section 677 by putting the tree's name in front of
+	# the directory's, where it used to be the directory-collision
+	# rename: either way a name no section could have been keyed by.
+	check(f"{os.path.basename(t.dir)}-a" in out,
 	      f"and the target names have to be fmake's own invention, or "
 	      f"this case is not about the bug: {out}")
 
