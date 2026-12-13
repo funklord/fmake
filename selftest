@@ -43497,6 +43497,31 @@ def a_compiled_away_header_names_the_macro_that_opens_it(t):
 
 
 @case
+def a_switch_in_the_trees_own_header_is_reported(t):
+	"""zlib keeps <unistd.h> in zconf.h behind Z_HAVE_UNISTD_H, which its
+	configure turns on; without it gzlib.c fails on `lseek' and the
+	report, reading sources only, said nothing. Section 675.
+
+	The control is the same header guarded by MSDOS, zutil.h's spelling
+	of a platform: no feature macro to offer."""
+	t.write("conf.h", "#pragma once\n#ifdef LIB_HAVE_DL\n"
+	        "#include <dlfcn.h>\n#endif\n")
+	t.write("main.c", "#include <stdio.h>\n#include \"conf.h\"\n"
+	        'int main(void){ puts("built"); return 0; }\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("conf.h:3: dlfcn.h" in out and "-DLIB_HAVE_DL" in out,
+	      f"a header's own switch should be reported with its macro: {out}")
+
+	t.write("conf.h", "#pragma once\n#if defined(MSDOS)\n"
+	        "#include <dlfcn.h>\n#endif\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("the preprocessor did not take" not in out,
+	      f"MSDOS names a platform, not a feature: {out}")
+
+
+@case
 def a_header_this_machine_does_not_have_is_not_reported(t):
 	"""Existence is what keeps the new half quiet.
 

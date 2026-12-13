@@ -724,6 +724,7 @@ that had been green about nothing for five commits ·
 [672. A build number in each packager's spelling](#672-a-build-number-in-each-packagers-spelling)
 [673. A missing header in the tree's own directory is not a package](#673-a-missing-header-in-the-trees-own-directory-is-not-a-package)
 [674. A compiled-out header names the macro that opens it](#674-a-compiled-out-header-names-the-macro-that-opens-it)
+[675. A switch in the tree's own header is reported too](#675-a-switch-in-the-trees-own-header-is-reported-too)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50965,3 +50966,39 @@ left, the note keeps its old wording. Up to three names, joined with
 Case `a_compiled_away_header_names_the_macro_that_opens_it`, with an
 `#else` not taken as the control. With `guard_macros` returning nothing
 it fails.
+
+## 675. A switch in the tree's own header is reported too
+
+zlib 1.3.1, from its release tarball with no `fmake.toml`, builds twelve
+programs under fmake. `gzlib.c`, `gzread.c` and `gzwrite.c` fail on
+implicit declarations of `lseek`, `read` and `write` (an error from GCC
+14), and the system's libz stands in for them: "every target linked
+without it". The declaration is `<unistd.h>`, which `zconf.h` holds
+under `#if defined(Z_HAVE_UNISTD_H)` and zlib's configure turns on. The
+compiled-out report of section 40 read only the sources' own includes,
+so the header that holds the library's configuration was never asked.
+
+**Now** a tree header any compiled unit opened is read the same way: a
+guarded system include in it that this machine has, that no unit which
+opened the header opened, is reported at the header's line, with the
+macro of section 674. On zlib that is `zconf.h:484: unistd.h ... the
+source opens it with Z_HAVE_UNISTD_H defined`, and `--cflags
+-DZ_HAVE_UNISTD_H` compiles all three files.
+
+**The platform list grew with it.** `zutil.h` holds `<malloc.h>` under
+`defined(MSDOS) || defined(WINDOWS)`, and the first run advised
+`-DMSDOS`. The unprefixed and compiler names older portable C uses --
+`WIN32`, `WINDOWS`, `MSDOS`, `OS2`, `VMS`, `_MSC_VER`, `__TURBOC__`,
+`__BORLANDC__`, `__WATCOMC__`, `AMIGA`, `macintosh` and their
+underscored forms -- are platform guards now, which only this report
+reads.
+
+**Measured for noise** on six siblings built from archive copies with a
+frozen copy of fmake: situ, snurra, netcfgd, qtty, hull and openmlx4
+all build, and the header form adds two notes in all six -- situ's
+`runtime/c/situ.h` behind `SITU_CHECKED` and qtty's
+`tool/designer_file.h` behind `QTTY_UI_FILES`, each a real switch of
+that tree.
+
+Case `a_switch_in_the_trees_own_header_is_reported`, with an `MSDOS`
+guard as the control. With the header half disabled it fails.

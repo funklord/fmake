@@ -1006,8 +1006,16 @@ RE_PP_COND = re.compile(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)$
 # puts <QCoreApplication> and <thread> behind `#ifdef Q_OS_ANDROID', both
 # headers this machine has, and was told twice to declare a feature macro
 # for a build it never wanted here.
+#
+# The unprefixed and compiler names too, which older portable C spells its
+# platforms with: zlib's zutil.h holds <malloc.h> under `defined(MSDOS) ||
+# defined(WINDOWS)', and once tree headers were read (section 675) the
+# advice said -DMSDOS.
 RE_PLATFORM_MACRO = re.compile(
-    r"\b(?:_WIN32|_WIN64|__CYGWIN__|__MINGW(?:32|64)__|__APPLE__|__MACH__"
+    r"\b(?:WIN32|WIN64|_WINDOWS|WINDOWS|MSDOS|__MSDOS__|OS2|__OS2__|VMS|__VMS"
+    r"|_MSC_VER|__TURBOC__|__BORLANDC__|__WATCOMC__|AMIGA|__amigaos__"
+    r"|macintosh"
+    r"|_WIN32|_WIN64|__CYGWIN__|__MINGW(?:32|64)__|__APPLE__|__MACH__"
     r"|__ANDROID__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__"
     r"|__OpenBSD__|__NetBSD__|__DragonFly__|__sun|__EMSCRIPTEN__|__wasm__"
     r"|__wasi__|__HAIKU__|__QNX__|__VXWORKS__|__hpux|_AIX"
@@ -14372,7 +14380,7 @@ def guard_macros(guard):
 	return out
 
 
-def compiled_away_includes(cl, opened, incdirs):
+def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
 	"""System includes the scan saw, the preprocessor never opened, and the
 	machine actually has. Returns [(where, header)].
 
@@ -14418,6 +14426,45 @@ def compiled_away_includes(cl, opened, incdirs):
 				continue
 			seen.add(key)
 			out.append((f"{u.rel}:{line}", name))
+	if not scans or not root:
+		return out
+	# The tree's own headers, which hold the configuration switches of
+	# most portable libraries. zlib keeps <unistd.h> in zconf.h behind
+	# Z_HAVE_UNISTD_H, which its configure turns on; without it gzlib.c
+	# fails on `lseek', and this report -- reading sources only -- said
+	# nothing about the header that would have declared it. A header's
+	# include counts as opened if any unit that opened the header opened
+	# it, since what one unit's macros close another's may open.
+	prefix = os.path.realpath(root).replace(os.sep, "/") + "/"
+	via = {}
+	for u in cl.link:
+		deps = opened.get(u.rel)
+		for d in deps or ():
+			full = os.path.realpath(d).replace(os.sep, "/")
+			if full.startswith(prefix):
+				via.setdefault(full[len(prefix):], set()).update(deps)
+	for rel in sorted(via):
+		sc = scans.get(rel)
+		if not sc or os.path.splitext(rel)[1] not in HDR_EXTS:
+			continue
+		deps = via[rel]
+		guards = sc.get("inc_guards") or {}
+		for kind, name, line in (sc.get("incs") or []):
+			if kind != "<" or str(line) not in guards:
+				continue
+			key = (rel, name)
+			if key in seen:
+				continue
+			if RE_PLATFORM_MACRO.search(guards[str(line)]):
+				continue
+			tail = "/" + name.replace(os.sep, "/")
+			if any(d.endswith(tail) for d in deps):
+				continue
+			if not any(os.path.isfile(os.path.join(d, name))
+			           for d in incdirs):
+				continue
+			seen.add(key)
+			out.append((f"{rel}:{line}", name))
 	return out
 
 
@@ -20814,6 +20861,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# What the source says would have opened each include, so the
 		# remedy can name the macro rather than say MACRO.
 		guard_of = {}
+		for _rel, _sc in (proj.scans.items() if proj is not None else ()):
+			if os.path.splitext(_rel)[1] in HDR_EXTS:
+				for _line, _text in (_sc.get("inc_guards") or {}).items():
+					guard_of[f"{_rel}:{_line}"] = _text
 		for t in wanted:
 			for u in closures[t].link:
 				for _line, _text in (u.scan.get("inc_guards")
@@ -20856,7 +20907,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		grouped = {}
 		for t in wanted:
 			for where, header in compiled_away_includes(
-			        closures[t], preprocessed_headers(closures[t]), incdirs):
+			        closures[t], preprocessed_headers(closures[t]), incdirs,
+			        proj.scans if proj is not None else None, root):
 				# A file already named with its package is the same
 				# finding said better; saying it twice in two wordings
 				# reads as two problems.
