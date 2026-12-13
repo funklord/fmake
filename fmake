@@ -15148,7 +15148,7 @@ def default_name(rel, root):
 		if base.lower() not in GENERIC_SRC_DIRS:
 			return base
 		d = os.path.dirname(d)
-	return os.path.basename(os.path.abspath(root)) or "a.out"
+	return tree_name(root) or "a.out"
 
 
 def directory_name(rel):
@@ -17699,8 +17699,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	passed_over = []
 
 	targets, claimed = [], set()
-	project_name = conf.project.get("name") or os.path.basename(
-		os.path.abspath(root))
+	project_name = conf.project.get("name") or tree_name(root)
 	# A section that names a root and no defines is that root's target
 	# under another name. `[target.node_provision_test] root =
 	# "node/test/provision_test.c"' is the only way fmake.toml can pick
@@ -18070,7 +18069,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	whole_tree_library = not targets or library_only
 	if whole_tree_library:
 		ann = Ann()
-		name = conf.project.get("name") or os.path.basename(root) or "lib"
+		name = conf.project.get("name") or tree_name(root) or "lib"
 		# Not srcs[0]: a test's own source must not root the library, and
 		# with tests present srcs[0] may well be one.
 		#
@@ -18171,7 +18170,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		    f"@target or {CONF_FILE}, send the build elsewhere with -o, or "
 		    f"move the file.")
 
-	project_name = conf.project.get("name") or os.path.basename(root) or ""
+	project_name = conf.project.get("name") or tree_name(root) or ""
 	for t in targets:
 		if not os.path.isdir(os.path.join(outdir, t.filename)):
 			continue
@@ -27355,7 +27354,7 @@ def packaging_versions(version):
 def eject_deb(targets, closures, resolutions, root, conf, cfg, pkg,
               makefile, tools=()):
 	"""Write debian/ and the Makefile it builds with, into the tree."""
-	src_name = conf.project.get("name") or os.path.basename(root)
+	src_name = conf.project.get("name") or tree_name(root)
 	if not RE_DEB_NAME.match(src_name):
 		die(f"{src_name!r} is not a source package name Debian accepts; "
 		    f"set [project] name")
@@ -27916,7 +27915,7 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
                  makefile):
 	"""Write gentoo/<category>/<name>/<name>-<version>.ebuild and the
 	Makefile it builds with."""
-	name = conf.project.get("name") or os.path.basename(root)
+	name = conf.project.get("name") or tree_name(root)
 	if not re.match(r"^[a-z0-9][a-z0-9+_-]*$", name):
 		die(f"{name!r} is not a package name Portage accepts; set "
 		    f"[project] name")
@@ -28157,7 +28156,7 @@ def eject_apkbuild(targets, closures, resolutions, root, conf, cfg, pkg,
     they are named where the tree installs headers or man pages and
     nothing more is said about what goes in them.
     """
-	name = conf.project.get("name") or os.path.basename(root)
+	name = conf.project.get("name") or tree_name(root)
 	if not re.match(r"^[a-z0-9][a-z0-9._+-]*$", name):
 		die(f"{name!r} is not a package name apk accepts; set "
 		    f"[project] name")
@@ -28385,7 +28384,7 @@ def do_release(targets, closures, root, outdir, conf, cfg, args):
     tarball is for a machine and a machine has one init, which is the
     package's business. The ebuild is a file and is copied.
     """
-	name = conf.project.get("name") or os.path.basename(root)
+	name = conf.project.get("name") or tree_name(root)
 	version = read_root_version(root)
 	if not version:
 		die("no VERSION file at the root, and a release is named by one."
@@ -28932,6 +28931,54 @@ def git_dir(root):
 		except (OSError, subprocess.SubprocessError):
 			answer = None
 	_GIT_DIR[root] = answer
+	return answer
+
+
+_TREE_NAME = {}
+
+
+def tree_name(root):
+	"""The project's name when fmake.toml does not say it: whose checkout
+	this is, rather than what its directory happens to be called.
+
+    Since section 677 that name is in front of every program named after
+    a directory, so the directory stopped being good enough: a qtty agent
+    worktree at `.claude/worktrees/agent-a88b...' built
+    `agent-a88b...-chat', and a clone into `hull-main' would build
+    `hull-main-agent'. In order:
+
+      the repository the remote `origin' names -- `.../qtty.git' is qtty,
+        whatever the clone was called (mstflint-4.22 is `mstflint');
+      for a linked worktree with no remote, the main checkout's directory;
+      the directory itself, as before -- also for a subdirectory of a
+        checkout, which is a project of its own when fmake is run there.
+    """
+	root = os.path.abspath(root)
+	if root in _TREE_NAME:
+		return _TREE_NAME[root]
+	answer = os.path.basename(root)
+	if git_dir(root):
+		def ask(*argv):
+			try:
+				r = subprocess.run(["git", "-C", root, *argv],
+				                   capture_output=True, text=True,
+				                   errors="replace", timeout=10)
+			except (OSError, subprocess.SubprocessError):
+				return ""
+			return r.stdout.strip() if r.returncode == 0 else ""
+		top = ask("rev-parse", "--show-toplevel")
+		if top and os.path.realpath(top) == os.path.realpath(root):
+			url = ask("config", "--get", "remote.origin.url").rstrip("/")
+			name = re.split(r"[/:]", url)[-1] if url else ""
+			if name.endswith(".git"):
+				name = name[:-4]
+			common = ask("rev-parse", "--path-format=absolute",
+			             "--git-common-dir")
+			if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name):
+				answer = name
+			elif common and os.path.basename(common) == ".git":
+				answer = os.path.basename(os.path.dirname(common)) or answer
+	_TREE_NAME[root] = answer
 	return answer
 
 

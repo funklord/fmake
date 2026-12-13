@@ -729,6 +729,7 @@ that had been green about nothing for five commits ·
 [677. A program named after its directory carries the project's name](#677-a-program-named-after-its-directory-carries-the-projects-name)
 [678. A hundred lines about one cause are one line](#678-a-hundred-lines-about-one-cause-are-one-line)
 [679. A header the tree's own build writes is not a package](#679-a-header-the-trees-own-build-writes-is-not-a-package)
+[680. The project's name is the checkout's, not its directory's](#680-the-projects-name-is-the-checkouts-not-its-directorys)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51212,3 +51213,45 @@ Case `a_header_the_trees_own_build_writes_is_not_a_package`: the make
 rule, then the template, then the control -- a Makefile naming the header
 only as a prerequisite, which keeps the package advice. With the lookup
 disabled it fails.
+
+## 680. The project's name is the checkout's, not its directory's
+
+Found while checking whether hull's `name = "hull-agent"` had become
+redundant (section 677). It had, in a checkout called `hull` -- and in a
+copy called anything else the program was `<thatdir>-agent`, because
+with no `[project] name` the project's name was the directory's
+basename. That was a small thing while only the root program and a few
+package names used it; since section 677 it is in front of every program
+named after a directory. And it is already wrong here: qtty keeps agent
+worktrees at `.claude/worktrees/agent-a88b...`, where a build named every
+tool `agent-a88b...-<dir>`.
+
+**So the name is asked of git** (`tree_name`), in this order, after
+`[project] name`, which still wins:
+
+1. the repository `origin` names -- `https://github.com/Mellanox/mstflint`
+   is `mstflint`, `git@host:people/zap.git` is `zap`, whatever the clone
+   was called;
+2. for a linked worktree with no remote, the main checkout's directory,
+   read from `--git-common-dir`;
+3. the directory, as before -- also for a subdirectory of a checkout,
+   which is a project of its own when fmake is pointed at it, and for a
+   tree with no git at all (`git archive` copies, tarballs, the suite).
+
+Measured across the 23 sibling checkouts: one name changes, mstflint-4.22
+to `mstflint`, which is what upstream calls its programs. Every other
+tree's remote matches its directory, and `car` has no remote.
+
+**Rejected: reading the name from a build file** -- `debian/control`'s
+Source, a `Cargo.toml` -- which would be authoritative and would cost the
+exception to fmake reading no other build system's files, the same
+trade section 15 declined for crate names. The remote is not a build
+file and every checkout here has one.
+
+Case `the_project_name_is_the_checkouts_not_its_directorys`: a worktree
+builds the main checkout's names, a remote's repository name wins over
+the directory, and `[project] name` over both; it fails with the lookup
+disabled. Seven submodule cases clone a fixture into `fresh` and run the
+program `fresh`; they now rename the clone's remote to `upstream`,
+since they are about fetching and not names. 244 cases on names,
+packaging, ejection and git, and all ten that clone, pass.

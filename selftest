@@ -548,6 +548,46 @@ def a_program_named_after_its_directory_carries_the_project_name(t):
 
 
 @case
+def the_project_name_is_the_checkouts_not_its_directorys(t):
+	"""Since section 677 the project's name is in front of every program
+	named after a directory, and it came from the directory: a qtty agent
+	worktree at `.claude/worktrees/agent-...' built `agent-...-chat'.
+	Section 680: the remote's repository name, else the main checkout's
+	directory for a worktree, else the directory as before."""
+	if not shutil.which("git"):
+		raise Skip("git is not installed")
+	t.write("gui/main.c", "int main(void){ return 0; }\n")
+	def git(*argv, where=None):
+		return subprocess.run(["git", "-C", where or t.dir,
+		                       "-c", "user.email=a@b", "-c", "user.name=c",
+		                       *argv], capture_output=True, text=True)
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-qm", "x")
+	here = os.path.basename(t.dir)
+	wt = t.dir + "-wt-agent"
+	try:
+		git("worktree", "add", "-q", wt)
+		r = subprocess.run([FMAKE, "-C", wt, "-n"], capture_output=True,
+		                   text=True, timeout=FMAKE_TIMEOUT)
+		out = r.stdout + r.stderr
+		check(f"/{here}-gui " in out and "wt-agent-gui" not in out,
+		      f"a worktree should build the main checkout's names: {out}")
+	finally:
+		git("worktree", "remove", "--force", wt)
+		shutil.rmtree(wt, ignore_errors=True)
+	git("remote", "add", "origin", "https://example.org/people/zap.git")
+	r = t.fmake("-n")
+	out = r.stdout + r.stderr
+	check("/zap-gui " in out,
+	      f"the remote's repository name should name the project: {out}")
+	t.write("fmake.toml", '[project]\nname = "chosen"\n')
+	r = t.fmake("-n")
+	out = r.stdout + r.stderr
+	check("/chosen-gui " in out, f"[project] name still wins: {out}")
+
+
+@case
 def a_target_already_carrying_the_project_name_is_not_qualified_twice(t):
 	"""The half the guard gets right, pinned so the fix above cannot undo it.
 
@@ -41829,6 +41869,10 @@ def a_vendored_submodule_is_fetched_by_the_build(t):
 		fresh = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", app, fresh],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(fresh, "remote", "rename", "origin", "upstream")
 		check(not os.listdir(os.path.join(fresh, "vendor")),
 		      "the clone already has the submodule, so this proves nothing")
 
@@ -41943,6 +41987,10 @@ def a_submodule_that_vendors_one_of_its_own_is_fetched_too(t):
 		tree = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", top, tree],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(tree, "remote", "rename", "origin", "upstream")
 		r = subprocess.run([FMAKE, "-C", tree], capture_output=True,
 		                   text=True, env=env)
 		check(r.returncode == 0,
@@ -42029,6 +42077,10 @@ def a_nested_copy_of_a_vendored_project_is_not_fetched(t):
 		tree = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", repos["top"], tree],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(tree, "remote", "rename", "origin", "upstream")
 		r = subprocess.run([FMAKE, "-C", tree], capture_output=True,
 		                   text=True, env=env)
 		check(r.returncode == 0,
@@ -42246,6 +42298,10 @@ def a_submodule_inside_an_excluded_directory_is_not_fetched(t):
 		tree = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", repos["top"], tree],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(tree, "remote", "rename", "origin", "upstream")
 		r = subprocess.run([FMAKE, "-C", tree], capture_output=True,
 		                   text=True, env=env)
 		check(r.returncode == 0,
@@ -42353,6 +42409,10 @@ def a_child_submodule_is_fetched_when_its_parent_is_already_in_step(t):
 		tree = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", top, tree],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(tree, "remote", "rename", "origin", "upstream")
 		# The parent only, and not --recursive: this is the state a
 		# person is in after fetching what the top level reported.
 		subprocess.run(["git", "-C", tree, *allow, "submodule", "update",
@@ -42434,6 +42494,10 @@ def an_ejected_build_fetches_the_submodule_too(t):
 		tree = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", app, tree],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(tree, "remote", "rename", "origin", "upstream")
 		# Both backends, because they needed different answers rather
 		# than the same one twice: make complains only when it reaches a
 		# rule, so an order-only prerequisite suffices, while ninja
@@ -42747,6 +42811,10 @@ def a_submodule_path_make_cannot_name_is_refused(t):
 		tree = os.path.join(work, "fresh")
 		subprocess.run(["git", *allow, "clone", "-q", app, tree],
 		               capture_output=True, text=True)
+		# No `origin': the name would be the repository's, not
+		# this clone's directory (section 680), and this case is
+		# about submodules, not names.
+		git(tree, "remote", "rename", "origin", "upstream")
 
 		r = subprocess.run([FMAKE, "-C", tree, "--eject", "make"],
 		                   capture_output=True, text=True, env=env)
