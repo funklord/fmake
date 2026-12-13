@@ -23665,6 +23665,42 @@ def a_header_the_tree_already_holds_is_named(t):
 
 
 @case
+def a_missing_header_in_a_directory_of_the_tree_is_not_a_package(t):
+	"""mstflint includes "tools_layouts/adb_dbs.h": tools_layouts/ is in
+	the tree, its Makefile.am generates the header, and fmake said to
+	install a package. Section 673. The tree's own directory is named,
+	with the recipe file in it, and the package advice is not given.
+
+	The control is the same shape where the toolchain has the directory
+	too -- `sys/' -- and a package is the likelier answer, so it is still
+	said."""
+	t.write("layouts/Makefile.am", "# makes layouts/table.h\n")
+	t.write("layouts/codec.c", "int codec(void){ return 0; }\n")
+	t.write("main.c", "#include \"layouts/table.h\"\n"
+	        "int codec(void);\nint main(void){ return codec(); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0, f"a missing header should fail: {out}")
+	check("layouts/ is a directory of this tree and holds no table.h" in out,
+	      f"the tree's own directory was not named: {out}")
+	check("layouts/Makefile.am may say how it is made" in out,
+	      f"the recipe beside it was not named: {out}")
+	check("install it or name it with @pkg" not in out,
+	      f"a header of the tree's own was called a package: {out}")
+
+	# Control: sys/ is the toolchain's as well as the tree's.
+	t.write("sys/local.c", "int local(void){ return 0; }\n")
+	t.write("main.c", "#include <sys/no_such_fmake_header.h>\n"
+	        "int codec(void);\nint main(void){ return codec(); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("install it or name it with @pkg" in out
+	      and "is a directory of this tree" not in out,
+	      f"sys/ is the toolchain's too, so a package is still the "
+	      f"likelier answer: {out}")
+
+
+@case
 def an_unrelated_error_gets_no_platform_advice(t):
 	"""A wrong remedy costs more than none -- section 31, and this is where it
 	would land, since a compile failure is read by someone already stuck."""

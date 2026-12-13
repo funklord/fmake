@@ -9993,6 +9993,40 @@ def _headers_in_tree(name, headers):
 	return sorted(hits, key=lambda h: (h.count("/"), len(h)))
 
 
+_RECIPE_FILES = ("Makefile.am", "CMakeLists.txt", "meson.build", "Makefile")
+
+
+def _tree_directory_of(name, root, blame, cfg):
+	"""The tree's own directory a missing header's path names, or None.
+
+    `#include "tools_layouts/adb_dbs.h"' where tools_layouts/ is a
+    directory of this tree and holds no adb_dbs.h is not a package
+    somebody forgot to install: the tree's own build writes it, or the
+    file is in another configuration's copy of the tree. Measured on
+    mstflint, whose automake build generates tools_layouts/ headers and
+    whose open release omits cmdif/cib_cif.h -- fmake told the reader of
+    both to install a package.
+
+    Only where no toolchain directory has that name too: `sys/' or
+    `infiniband/' under the compiler's search path makes a package the
+    likelier answer, even with a directory of the same name in the tree.
+    Looked for at the root and beside the including file, the two places
+    a quoted include is read from without an -I.
+    """
+	sub = os.path.dirname(name.replace(os.sep, "/"))
+	if not sub or os.path.isabs(sub) or sub.split("/")[0] == "..":
+		return None
+	if any(os.path.isdir(os.path.join(d, sub)) for d in cfg.sysincdirs):
+		return None
+	for base in ("", os.path.dirname(blame or "")):
+		rel = os.path.normpath(os.path.join(base, sub))
+		if rel.startswith(".."):
+			continue
+		if os.path.isdir(os.path.join(root, rel)):
+			return rel.replace(os.sep, "/")
+	return None
+
+
 _ARCH_CHECKED = set()
 # Said once per name rather than once per object, for the same reason
 # `_ARCH_CHECKED' exists: a line repeated per translation unit reads as
@@ -10809,8 +10843,24 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 							     f"not there now -- so something outside "
 							     f"this tree has moved, or a package has "
 							     f"been uninstalled")
-						note(f"if it comes from a package, install it or name "
-						     f"it with @pkg")
+						_own_dir = (None if _outside else
+						            _tree_directory_of(miss, root, blame, cfg))
+						if _own_dir:
+							note(f"{_own_dir}/ is a directory of this tree "
+							     f"and holds no {os.path.basename(miss)}: a "
+							     f"file the tree's own build writes, or one "
+							     f"this copy of the tree does not carry -- "
+							     f"not a package to install")
+							_recipes = [f for f in _RECIPE_FILES
+							            if os.path.isfile(os.path.join(
+							                root, _own_dir, f))]
+							if _recipes:
+								note(f"   {_own_dir}/{_recipes[0]} may say "
+								     f"how it is made; a [generate] rule "
+								     f"in {CONF_FILE} makes it here")
+						else:
+							note(f"if it comes from a package, install it "
+							     f"or name it with @pkg")
 						# `@pkg', `@os' and `@arch' are read from SOURCES, and
 						# fmake warns in as many words when it finds one in a
 						# header. So where the blamed file IS a header -- which

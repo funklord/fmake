@@ -722,6 +722,7 @@ that had been green about nothing for five commits ·
 [670. A library's own defines, wherever it is vendored](#670-a-librarys-own-defines-wherever-it-is-vendored)
 [671. An #error for a missing macro says where its value goes](#671-an-error-for-a-missing-macro-says-where-its-value-goes)
 [672. A build number in each packager's spelling](#672-a-build-number-in-each-packagers-spelling)
+[673. A missing header in the tree's own directory is not a package](#673-a-missing-header-in-the-trees-own-directory-is-not-a-package)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -50897,3 +50898,39 @@ Case `a_build_number_is_spelled_the_way_each_packager_accepts`, with a
 release as its control and the refusal. With the mapping disabled it
 fails. No Gentoo tool is on this machine, so the ebuild's version is
 checked against the specification's grammar, not by Portage.
+
+## 673. A missing header in the tree's own directory is not a package
+
+mstflint 4.22, an automake tree with no `fmake.toml`, stops on three
+includes of its own: `tools_layouts/connectib_layouts.h` and
+`tools_layouts/adb_dbs.h`, which its `tools_layouts/Makefile.am`
+generates, and `cmdif/cib_cif.h`, which the open release does not carry
+and the files including it are built only in another configuration. For
+each fmake said "if it comes from a package, install it or name it with
+@pkg". The directory part of each path is a directory of the tree, so
+the header is the tree's own, and no package holds it.
+
+**Now:** where the missing name has a directory part, that directory is
+in the tree (at the root, or beside the including file, the two places
+a quoted include is read from without `-I`), and no directory of the
+toolchain's search path has the same name, fmake says the directory is
+the tree's and holds no such file -- "a file the tree's own build
+writes, or one this copy of the tree does not carry" -- in place of the
+package advice. Where the directory holds a `Makefile.am`,
+`CMakeLists.txt`, `meson.build` or `Makefile`, it names that file as
+where the recipe may be, and `[generate]` as how fmake makes the file.
+The `@os` advice stays, since a file built only elsewhere may be
+another platform's.
+
+**The toolchain bound is the control.** `sys/memrange.h` (FreeBSD's) and
+`infiniband/mad.h` (libibmad's) in the same run keep the package advice,
+because `sys/` and `infiniband/` are directories under the compiler's
+search path here. A tree with a `sys/` of its own does not change that:
+the package is still the likelier answer.
+
+Not done: reading `Makefile.am` or `configure.ac` for the rule. Each
+generator is its own language, and naming the file is the part fmake
+can say without guessing.
+
+Case `a_missing_header_in_a_directory_of_the_tree_is_not_a_package`,
+with `sys/` as the control. With the helper disabled it fails.
