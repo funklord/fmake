@@ -532,6 +532,12 @@ def a_program_named_after_its_directory_carries_the_project_name(t):
 	      "a program named by its file keeps the file's name")
 	check(not built("demo-demo-agent"),
 	      "a directory already saying the project's name is not prefixed")
+	# The old name, typed from habit, is answered with the new one.
+	r = t.fmake("gui")
+	check(r.returncode != 0 and "gui/main.c is called 'demo-gui'"
+	      in r.stdout + r.stderr,
+	      f"`fmake gui' should say what gui/main.c is called now: "
+	      f"{r.stdout}{r.stderr}")
 
 
 @case

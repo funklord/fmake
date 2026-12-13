@@ -51101,3 +51101,11 @@ With the rename disabled it fails. The case pinning the older
 collision rename moved its fixture from `test/main.c` to `test/test.c`,
 since a directory-named program no longer meets that collision:
 `a_project_name_that_prefixes_a_target_still_qualifies_it`.
+
+**The old name on the command line** is answered with the new one.
+`fmake gui`, typed from habit or from a script written before this, got
+`no target 'gui'. Available: ...` and a list to search; it now says
+*gui/main.c is called 'demo-gui', since a program named after its
+directory carries the project's name*. Not an alias: two names for one
+target is the ambiguity `[target.*]` keys already have to resolve, and a
+refusal that names the answer costs one retype.

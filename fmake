@@ -18290,6 +18290,18 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				die(f"--run: {_rel(args.run, root)} defines no main() at "
 				    f"file scope, so there is nothing to run.\n"
 				    f"A file used as a script has to be a program.")
+			# The name a directory used to give its program, before
+			# section 677 put the project's in front: `fmake gui' typed
+			# from habit, or from a script written last year, is answered
+			# with what it is called now rather than a list to search.
+			_was = [t for t in targets if t.rel and t.name != name
+			        and default_name(t.rel, root) == name]
+			if _was:
+				die(f"no target {name!r}: "
+				    + "; ".join(f"{t.rel} is called {t.name!r}"
+				                for t in _was)
+				    + ", since a program named after its directory carries "
+				      "the project's name")
 			die(f"no target {name!r}. Available: "
 			    f"{', '.join(sorted(known)) or '(none)'}")
 		# `fmake test foo bar` runs those and no others -- re-running one
