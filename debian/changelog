@@ -1,3 +1,10 @@
+fmake (1.01-007) unstable; urgency=medium
+
+  * Ejected ebuilds and APKBUILDs spell a build number 1.01_p7, and an
+    ejected debian/ takes one with source format 1.0.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sun, 13 Dec 2026 01:06:31 +0100
+
 fmake (1.01-006) unstable; urgency=medium
 
   * An #error for a macro the tree expects its build to define names
