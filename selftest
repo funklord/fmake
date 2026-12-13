@@ -466,8 +466,12 @@ def a_project_name_that_prefixes_a_target_still_qualifies_it(t):
 	called `t` and reported three of them as unbuildable. They build; the
 	instrument was named `t`.
 	"""
+	# `test/test.c' rather than `test/main.c': since section 677 a
+	# program named after its directory is `<project>-<dir>' and meets no
+	# directory, so the collision this guard rescues is now reached by a
+	# file whose own name is its directory's.
 	t.write("fmake.toml", '[project]\nname = "t"\n')
-	t.write("test/main.c", """
+	t.write("test/test.c", """
 #include <stdio.h>
 int main(void){ puts("ok"); return 0; }
 """)
@@ -489,6 +493,45 @@ int main(void){ puts("ok"); return 0; }
 	check(os.path.exists(os.path.join(t.dir, "t_test")),
 	      f"`fmake test` must build it under the qualified name: "
 	      f"{rt.stdout}{rt.stderr}")
+
+
+@case
+def a_program_named_after_its_directory_carries_the_project_name(t):
+	"""`gui/main.c' builds `<project>-gui', never a bare `gui'.
+
+	A directory's name is a role inside the tree, not a name for $bindir:
+	netcfgd, respec and fuzzypickles would each have installed a
+	`/usr/bin/gui', and nine of nineteen `name' overrides in this workspace
+	spelled `<project>-<dir>' by hand. The holder settled it 2026-12-13:
+	"we can't use a generic name like gui" (section 677).
+
+	What must not move with it: a file's own name (`tools/zap.c' is
+	`zap'), a directory already saying the project's name, a library's
+	name, and a section keyed by the old name, which every fmake.toml
+	written before this keyed it by.
+	"""
+	t.write("fmake.toml", '[project]\nname = "demo"\n\n'
+	        '[target.cli]\nname = "democli"\n\n'
+	        '[target.gui]\ndefines = ["GUI_MARK=3"]\n')
+	t.write("gui/main.c", "int main(void){ return GUI_MARK; }\n")
+	t.write("cli/main.c", "int main(void){ return 0; }\n")
+	t.write("demo-agent/main.c", "int main(void){ return 0; }\n")
+	t.write("tools/zap.c", "int main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"build failed: {out}")
+	def built(name):
+		return os.path.isfile(os.path.join(t.dir, name))
+	check(built("demo-gui") and not built("gui"),
+	      f"gui/main.c must build demo-gui, not gui: {sorted(os.listdir(t.dir))}")
+	# The old key still addresses it: the define reached the compile.
+	check(t.run("demo-gui").returncode == 3,
+	      "[target.gui] must still apply to the renamed program")
+	check(built("democli"), "a name = in [target.cli] must still win")
+	check(built("zap") and not built("demo-zap"),
+	      "a program named by its file keeps the file's name")
+	check(not built("demo-demo-agent"),
+	      "a directory already saying the project's name is not prefixed")
 
 
 @case
@@ -11890,7 +11933,7 @@ def a_directory_carries_a_fact_about_the_files_below_it(t):
 
 	r = t.fmake()
 	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
-	got = t.run("sub")
+	got = t.run(os.path.basename(t.dir) + "-sub")    # section 677
 	check(got.returncode == 7,
 	      f"a file under mod/sub should carry OUTER from mod/ and INNER "
 	      f"from mod/sub/, accumulated: exit {got.returncode}")
@@ -11906,7 +11949,7 @@ def a_directory_carries_a_fact_about_the_files_below_it(t):
 	shutil.rmtree(os.path.join(t.dir, ".fmake"), ignore_errors=True)
 	r = t.fmake()
 	check(r.returncode == 0, f"did not rebuild: {r.stdout}{r.stderr}")
-	got = t.run("sub")
+	got = t.run(os.path.basename(t.dir) + "-sub")
 	check(got.returncode == 3,
 	      f"an @define on the file must beat the directory's, which is "
 	      f"section 6's chain 2: exit {got.returncode}")
@@ -11917,11 +11960,11 @@ def a_directory_carries_a_fact_about_the_files_below_it(t):
 		check(e.returncode == 0, f"--eject failed: {e.stderr}")
 		t.write("Makefile", e.stdout)
 		shutil.rmtree(os.path.join(t.dir, ".fmake"), ignore_errors=True)
-		os.remove(os.path.join(t.dir, "sub"))
+		os.remove(os.path.join(t.dir, os.path.basename(t.dir) + "-sub"))
 		b = _run_in(t.dir, "make", "-s")
 		check(b.returncode == 0,
 		      f"the ejected build failed: {b.stdout}{b.stderr}")
-		got = t.run("sub")
+		got = t.run(os.path.basename(t.dir) + "-sub")
 		check(got.returncode == 3,
 		      f"the ejected Makefile dropped the directory's flags: "
 		      f"exit {got.returncode}")
@@ -12047,7 +12090,7 @@ def explain_says_which_directory_file_a_flag_came_from(t):
 	# come at the cost of the behaviour.
 	r = t.fmake()
 	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
-	got = t.run("sub")
+	got = t.run(os.path.basename(t.dir) + "-sub")    # section 677
 	check(got.returncode == 3,
 	      f"OUTER=1 and INNER=2 should both reach the file: "
 	      f"exit {got.returncode}")
@@ -23739,18 +23782,20 @@ def an_app_and_its_tests_build_with_no_configuration(t):
 	check(r.returncode == 0, f"build failed: {r.stdout}{r.stderr}")
 	app = os.path.basename(t.dir)
 	check(t.run(app).stdout == "app 7\n", "the app did not build")
-	# Announced, because a name fmake picked is a name the reader did not.
-	check("calling it" in r.stdout + r.stderr,
-	      f"the rename should be said out loud: {r.stdout}{r.stderr}")
+	# Since section 677 a program named after its directory carries the
+	# project's name, `<project>-tests', which meets no directory -- so the
+	# collision rename, and the guess it announced, are not reached.
+	check("calling it" not in r.stdout + r.stderr,
+	      f"no rename to announce any more: {r.stdout}{r.stderr}")
 
-	# tests/ means two things now and they compose: the name is qualified
-	# because `tests` is a directory, and the program is held back because
-	# `tests` is where tests live. Both are true at once.
-	check(not os.path.exists(os.path.join(t.dir, f"{app}_tests")),
+	# tests/ means two things and they compose: the name is the project's
+	# and the directory's, and the program is held back because `tests` is
+	# where tests live. Both are true at once.
+	check(not os.path.exists(os.path.join(t.dir, f"{app}-tests")),
 	      "a program under tests/ is not in the default build")
 	r = t.fmake("test")
 	check(r.returncode == 0, f"fmake test failed: {r.stdout}{r.stderr}")
-	check(t.run(f"{app}_tests").stdout == "test 7\n",
+	check(t.run(f"{app}-tests").stdout == "test 7\n",
 	      f"the test binary did not build: {os.listdir(t.dir)}")
 
 	# A name somebody chose is still theirs.
@@ -31485,13 +31530,14 @@ def _two_offer_tree(t):
 def a_name_moved_off_a_directory_offers_the_lines_that_keep_it(t):
 	"""section 630: the rename away from a directory is a guess, said so.
 
-	`a/main.c' would be built as `a', the directory it lives in, so
-	fmake calls it `<tree>_a'. That message named @target and fmake.toml
+	`a/a.c' would be built as `a', the directory it lives in, so
+	fmake calls it `<tree>_a'. (`a/main.c' was the fixture until section
+	677 named it `<tree>-a', which meets no directory.) That message named @target and fmake.toml
 	and left the reader to work out what to write; since section 629 a
 	guess prints the lines that settle it. Asserted by pasting them: the
 	name is kept and the warning goes.
 	"""
-	t.write("a/main.c", "int main(void){ return 0; }\n")
+	t.write("a/a.c", "int main(void){ return 0; }\n")
 	r = t.fmake()
 	out = r.stdout + r.stderr
 	name = os.path.basename(t.dir) + "_a"
@@ -34345,8 +34391,8 @@ def a_directory_called_main_names_nothing_either(t):
 
     The control is the other direction and matters more than the fix: a
     directory that names something must still name the program, so
-    `widget/main.c` is still `widget` -- here through the pre-existing
-    rename, since the inferred name is a directory that exists."""
+    `widget/main.c` is still `<project>-widget` -- the project's name in
+    front since section 677."""
 	t.write("src/main/main.c",
 	        '#include <stdio.h>\nint main(void){ puts("daemon"); return 0; }\n')
 	t.write("widget/main.c",
@@ -34375,7 +34421,7 @@ def a_directory_called_main_names_nothing_either(t):
 	          if os.path.isfile(os.path.join(t.dir, f))),
 	      f"a meaningful directory stopped naming its program: "
 	      f"{sorted(os.listdir(t.dir))}")
-	check(t.run(f"{name}_widget").stdout == "widget\n",
+	check(t.run(f"{name}-widget").stdout == "widget\n",
 	      "the widget program is not the one in widget/")
 
 

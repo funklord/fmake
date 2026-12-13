@@ -726,6 +726,7 @@ that had been green about nothing for five commits ·
 [674. A compiled-out header names the macro that opens it](#674-a-compiled-out-header-names-the-macro-that-opens-it)
 [675. A switch in the tree's own header is reported too](#675-a-switch-in-the-trees-own-header-is-reported-too)
 [676. An undeclared call names the guard on the header that declares it](#676-an-undeclared-call-names-the-guard-on-the-header-that-declares-it)
+[677. A program named after its directory carries the project's name](#677-a-program-named-after-its-directory-carries-the-projects-name)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -2702,30 +2703,14 @@ rather than code, and one lesson about testing.
   trade is worth making is the copyright holder's, not a session's.
 
 - **A program in a subdirectory is named after that directory, and nine
-  overrides in this workspace say the directory is too generic.** Measured
-  2026-11-02 across the sixteen `fmake.toml` files here: `name` is the
-  most-declared key, 19 settings, every one a `[target.*]`. Nine of them
-  spell `<something>-<directory>`, and `gui` is four of those -- `netcfgd`,
-  `respec` and `fuzzypickles` would each install a `/usr/bin/gui` without
-  the line, and qtty renames `inspect`, `replay` and `negotiate` the same
-  way. Prefixing the project's name where a program is not at the tree root
-  would retire nine of the nineteen.
-
-  **The cost is that it changes section 1's headline claim** -- a directory
-  with a `main.c` becomes a program called after the directory -- for every
-  tree that builds a program out of a subdirectory, and the change is
-  visible in `$bindir` rather than in a build directory. **Whose decision:
-  the copyright holder's.** See section 566 for the census it came out of.
-
-  **And one tree cannot be built at all without it**, which the census
-  could not say because that tree had never been swept. `tde` has
-  `test/dbus-signal-delivery/probe.cpp` and `test/docked-detect/probe.cpp`,
-  so both targets are named `probe` and fmake refuses the whole tree. The
-  qualifier fmake already has cannot resolve it -- qualifying with the
-  project's name gives `tde-probe` twice -- and what distinguishes the two
-  is their directory, which is this bullet's question. Section 580 has the
-  refusal verbatim. So the decision is no longer only about retiring nine
-  lines of convenience.
+  overrides in this workspace said the directory is too generic.**
+  Settled by the copyright holder 2026-12-13: *"we can't use a generic
+  name like gui"*. A program whose name comes from its directory is now
+  `<project>-<dir>`; section 677 has the rule, its edges and the sweep.
+  Kept here as the census that asked it: `name` was the most-declared key,
+  19 settings, nine spelling `<something>-<directory>`, `gui` four of
+  those. tde's `probe` pair, the other half of this bullet, was solved
+  separately by section 621.
 
 - **Object directories are never reclaimed.** One is kept per
   configuration on purpose, so switching profiles, toolchains or `$DEBUG`
@@ -51036,3 +51021,83 @@ parsing it: glibc declares `lseek` through `__REDIRECT` under
 Case `an_undeclared_call_names_the_guard_on_its_header`, two headers
 deep as zlib's is, with a call no header declares as the control. With
 the lookup disabled it fails.
+
+## 677. A program named after its directory carries the project's name
+
+**The rule.** A program whose name comes from its directory -- a `main.c`,
+`main.cpp` or crate root under `gui/`, `src/publish/`, `example/blink/`
+-- is called `<project>-<dir>`: `netcfgd-gui`, `bbq-predictor-publish`,
+`hal9001-blink`. The copyright holder settled section 15's bullet on
+2026-12-13: *"we can't use a generic name like gui"*. A directory's name
+is a role inside the tree, and `$bindir` is shared with every other
+package on the machine: netcfgd, respec and fuzzypickles would each have
+installed a `/usr/bin/gui`, which is why nine of nineteen `name`
+overrides here spelled `<project>-<dir>` by hand.
+
+**What does not move.**
+
+- **A file's own name.** `tools/fuzzd.c` is `fuzzd`: the author chose
+  that word for that program, and section 621's measurement still holds
+  -- renaming every program alone in its directory would make
+  `node/fuzznetd.c` build `node`.
+- **A file at the root**, which is already the project's name.
+- **A directory already saying the project's name as a word** --
+  `<project>-x` or `<project>_x` -- so `hull-agent/main.c` is not
+  `hull-hull-agent`. A bare prefix is not that test (section 15's `t`
+  swallowing `test`), so `hullx/` would still be qualified.
+- **A library.** Its name is an interface -- `-lname`, its `.pc`, a
+  crate's identifier, where a hyphen is not even legal -- so only a
+  program is renamed.
+- **@target, and `name =` in fmake.toml**, which are someone's choice.
+- **A section keyed by the old name.** Every fmake.toml written before
+  this keyed the program by its directory -- `[target.gui] name =
+  "netcfgd-gui"` -- and section 423 is what orphaning a key costs: a
+  working file turned into a refusal. So `[target.gui]` still addresses
+  the program, `[target.netcfgd-gui]` does too, and a section under the
+  new key wins where both exist.
+
+The separator is `-` because all nine overrides used it, and it is what
+Debian and $bindir use. The older directory-collision rename (section 15,
+`<project>_<name>`) keeps its underscore: it still rescues a program whose
+*file* is named like a directory at the root, `test/test.c`, and changing
+its spelling would rename programs this decision does not reach.
+
+**Not a guess, so not announced.** Section 629's rule -- say a guess every
+build, with the lines that settle it -- covers names fmake chose because
+the evidence ran out. This is the naming rule itself, like naming a
+program after its file, and printing it every build would be noise in
+every tree with a `gui/`. Two warnings that *were* guesses went away with
+it: beerssh's and fuzzypickles' *"would be built as X, which is a
+directory; calling it ... instead"*.
+
+**Sweep, HEAD against the change, every sibling.**
+22 trees planned by both, 16 identical, 6 differing in
+exactly the names this was for:
+
+- **bbq-predictor**: `src/publish/main.cpp` builds `bbq-predictor-publish`,
+  where it built `publish`.
+- **qtty**: `example/chat/main.cpp` builds `qtty-chat`, where it built
+  `chat`.
+- **hal9001**: refused before, plans now. `example/comparator/main.c` and
+  `test/refuse/comparator.c` were both `comparator`, and the example is
+  `hal9001-comparator` now; its twenty examples are all `hal9001-<dir>`.
+- **beerssh, qtty, snurra**: `test/main.cpp` is `<project>-test`, and the
+  guess that called it `<project>_test` is gone.
+- **fuzzypickles**: `qtty-spike/main.cpp` is `fuzzypickles-qtty-spike`,
+  the same, with its guess gone.
+
+netcfgd, respec and hull plan as before, because their overrides already
+said these names; those lines are redundant now and harmless. tde plans
+as before (section 621's `probe` pair), and fails to build for its own
+reason: its test skeleton compiles against an upstream `tdebase` clone
+and `/opt/trinity`'s TQt3 headers, which a copy of the tree does not
+carry. Section 15 had said tde waited on this decision; it did not, after
+section 621.
+
+Case `a_program_named_after_its_directory_carries_the_project_name`:
+`gui/main.c` with `[target.gui]` setting a define the program returns,
+`cli/main.c` renamed by `name =`, `demo-agent/main.c`, and `tools/zap.c`.
+With the rename disabled it fails. The case pinning the older
+collision rename moved its fixture from `test/main.c` to `test/test.c`,
+since a directory-named program no longer meets that collision:
+`a_project_name_that_prefixes_a_target_still_qualifies_it`.
