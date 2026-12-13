@@ -10336,6 +10336,76 @@ def _macros_an_error_wants(msg, hit, root):
 	return found
 
 
+RE_UNDECLARED_CALL = re.compile(
+    r"implicit declaration of function [‘'`\"](\w+)[’'\"]"
+    r"|[‘'`\"](\w+)[’'\"] was not declared in this scope"
+    r"|[‘'`\"](\w+)[’'\"] undeclared \(first use")
+RE_QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
+RE_SYSTEM_INCLUDE = re.compile(r"^[ \t]*#[ \t]*include[ \t]*<([^>]+)>")
+
+
+def _guarded_declaration(msg, hit, root, cfg):
+	"""Where an undeclared function would have been declared, or None.
+
+    (name, file, line, header, macros): a system header that declares
+    the name and that a file the failing sources include holds behind a
+    macro nobody defined. zlib's gzlib.c fails on `lseek' because
+    zconf.h includes <unistd.h> only under Z_HAVE_UNISTD_H, and an
+    autoconf tree built without its config.h meets the same thing as
+    HAVE_UNISTD_H. Read through the quoted includes from the first few
+    failing files, a bounded walk; only a positive guard (section 674)
+    and a header on this machine that names the function count.
+    """
+	m = RE_UNDECLARED_CALL.search(msg)
+	if not m:
+		return None
+	name = next(g for g in m.groups() if g)
+	queue = [u.rel for u, _e in hit[:5]]
+	seen, header_text = set(), {}
+	while queue and len(seen) < 60:
+		rel = queue.pop(0)
+		if rel in seen:
+			continue
+		seen.add(rel)
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		guards = include_guards(text)
+		for lineno, line in enumerate(text.split("\n"), 1):
+			sm = RE_SYSTEM_INCLUDE.match(line)
+			if not sm or str(lineno) not in guards:
+				continue
+			if RE_PLATFORM_MACRO.search(guards[str(lineno)]):
+				continue
+			macros = guard_macros(guards[str(lineno)])
+			if not macros:
+				continue
+			header = sm.group(1)
+			if header not in header_text:
+				header_text[header] = ""
+				for d in cfg.sysincdirs:
+					try:
+						with open(os.path.join(d, header),
+						          errors="replace") as fh:
+							header_text[header] = fh.read()
+						break
+					except OSError:
+						continue
+			if re.search(r"\b" + re.escape(name) + r"\b",
+			             header_text[header]):
+				return name, rel, lineno, header, macros
+		for inc in RE_QUOTED_INCLUDE.findall(text):
+			for base in (os.path.dirname(rel), ""):
+				cand = os.path.normpath(os.path.join(base, inc))
+				if (not cand.startswith("..")
+				    and os.path.isfile(os.path.join(root, cand))):
+					queue.append(cand)
+					break
+	return None
+
+
 def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
                   broken=None, tree_headers=(), quiet=False, origins=None,
                   vendored=(), excluded=None, module_exports=()):
@@ -10711,6 +10781,20 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 					note(f"    defines = [\"{_macro}=...\"]")
 				note(f"for the whole tree, [project] defines = "
 				     f"[\"{_macro}=...\"] in {CONF_FILE}")
+
+			# A function the compiler has no declaration for, where the
+			# tree does include the header that declares it -- behind a
+			# macro its configure step would have set. zlib's zconf.h
+			# and Z_HAVE_UNISTD_H, section 676.
+			_decl = _guarded_declaration(msg, hit, root, cfg)
+			if _decl:
+				_name, _where, _line, _hdr, _macros = _decl
+				note(f"{_name} is declared in <{_hdr}>, which "
+				     f"{_where}:{_line} includes only with "
+				     f"{' or '.join(_macros[:3])} defined")
+				note(f"-D{_macros[0]} with --cflags, or [project] defines "
+				     f"= [\"{_macros[0]}\"] in {CONF_FILE}, if this "
+				     f"machine has what it stands for")
 
 			miss = _missing_header(msg)
 			if miss:

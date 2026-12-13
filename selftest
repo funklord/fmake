@@ -43522,6 +43522,37 @@ def a_switch_in_the_trees_own_header_is_reported(t):
 
 
 @case
+def an_undeclared_call_names_the_guard_on_its_header(t):
+	"""zlib's gzlib.c stops on an implicit declaration of `lseek', which
+	<unistd.h> declares and zconf.h includes only under Z_HAVE_UNISTD_H.
+	Section 676. The error now says so, with the macro.
+
+	Two headers deep, as zlib's is, and with an error forced so that a
+	compiler older than GCC 14 fails too. The control calls a function
+	no header declares, which gets no such line."""
+	t.write("conf.h", "#pragma once\n#ifdef LIB_HAVE_UNISTD\n"
+	        "#include <unistd.h>\n#endif\n")
+	t.write("lib.h", "#pragma once\n#include \"conf.h\"\n")
+	main = ("/*! @file\n *  @cflags -Werror=implicit-function-declaration\n"
+	        " */\n#include \"lib.h\"\n"
+	        "int main(void){ return (int)%s(0, 0, 0); }\n")
+	t.write("main.c", main % "lseek")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0, f"the call should not compile: {out}")
+	check("lseek is declared in <unistd.h>, which conf.h:3 includes only "
+	      "with LIB_HAVE_UNISTD defined" in out
+	      and "-DLIB_HAVE_UNISTD" in out,
+	      f"the guard on the declaring header was not named: {out}")
+
+	t.write("main.c", main % "fmake_no_such_call")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "is declared in <" not in out,
+	      f"a function no header declares got a header named: {out}")
+
+
+@case
 def a_header_this_machine_does_not_have_is_not_reported(t):
 	"""Existence is what keeps the new half quiet.
 

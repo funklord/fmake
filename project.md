@@ -725,6 +725,7 @@ that had been green about nothing for five commits ·
 [673. A missing header in the tree's own directory is not a package](#673-a-missing-header-in-the-trees-own-directory-is-not-a-package)
 [674. A compiled-out header names the macro that opens it](#674-a-compiled-out-header-names-the-macro-that-opens-it)
 [675. A switch in the tree's own header is reported too](#675-a-switch-in-the-trees-own-header-is-reported-too)
+[676. An undeclared call names the guard on the header that declares it](#676-an-undeclared-call-names-the-guard-on-the-header-that-declares-it)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51002,3 +51003,36 @@ that tree.
 
 Case `a_switch_in_the_trees_own_header_is_reported`, with an `MSDOS`
 guard as the control. With the header half disabled it fails.
+
+## 676. An undeclared call names the guard on the header that declares it
+
+Section 675 reports zlib's `zconf.h:484` among the notes at the end of
+the run. The failure the reader is looking at is earlier, and said
+nothing: "implicit declaration of function `lseek`", in `gzlib.c`, with
+no remedy. An autoconf tree built without its `config.h` stops the same
+way on every `#ifdef HAVE_UNISTD_H`.
+
+**Now** an undeclared function -- C's implicit declaration, C++'s "was
+not declared in this scope", and C's "undeclared (first use" -- is
+looked up: from the first five failing files, through their quoted
+includes (sixty files at most), for a system include under a positive
+guard (section 674), not a platform one, whose header on this machine
+names the function. zlib's three failures now read
+
+    lseek is declared in <unistd.h>, which zconf.h:484 includes only
+    with Z_HAVE_UNISTD_H defined
+    -DZ_HAVE_UNISTD_H with --cflags, or [project] defines =
+    ["Z_HAVE_UNISTD_H"] in fmake.toml, if this machine has what it
+    stands for
+
+The last clause is there because the macro is a claim about the machine
+(that it has `unistd.h`), which is the configure step's job and not
+fmake's to make for the reader.
+
+The header is matched by the function's name appearing in it, not by
+parsing it: glibc declares `lseek` through `__REDIRECT` under
+`_FILE_OFFSET_BITS=64`, which a declaration pattern would miss.
+
+Case `an_undeclared_call_names_the_guard_on_its_header`, two headers
+deep as zlib's is, with a call no header declares as the control. With
+the lookup disabled it fails.
