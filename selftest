@@ -466,12 +466,14 @@ def a_project_name_that_prefixes_a_target_still_qualifies_it(t):
 	called `t` and reported three of them as unbuildable. They build; the
 	instrument was named `t`.
 	"""
-	# `test/test.c' rather than `test/main.c': since section 677 a
-	# program named after its directory is `<project>-<dir>' and meets no
-	# directory, so the collision this guard rescues is now reached by a
-	# file whose own name is its directory's.
+	# `tests/test.c' beside a `test/' directory rather than
+	# `test/main.c': since section 677 a program named after its
+	# directory is `<project>-<dir>' and meets no directory, so the
+	# collision this guard rescues is now reached by a file named like
+	# some other directory at the root.
 	t.write("fmake.toml", '[project]\nname = "t"\n')
-	t.write("test/test.c", """
+	t.write("test/data.txt", "not a source\n")
+	t.write("tests/test.c", """
 #include <stdio.h>
 int main(void){ puts("ok"); return 0; }
 """)
@@ -517,6 +519,7 @@ def a_program_named_after_its_directory_carries_the_project_name(t):
 	t.write("cli/main.c", "int main(void){ return 0; }\n")
 	t.write("demo-agent/main.c", "int main(void){ return 0; }\n")
 	t.write("tools/zap.c", "int main(void){ return 0; }\n")
+	t.write("probe/probe.c", "int main(void){ return 0; }\n")
 	r = t.fmake()
 	out = r.stdout + r.stderr
 	check(r.returncode == 0, f"build failed: {out}")
@@ -530,6 +533,8 @@ def a_program_named_after_its_directory_carries_the_project_name(t):
 	check(built("democli"), "a name = in [target.cli] must still win")
 	check(built("zap") and not built("demo-zap"),
 	      "a program named by its file keeps the file's name")
+	check(built("demo-probe") and not built("probe"),
+	      "probe/probe.c is its directory's name said twice: demo-probe")
 	check(not built("demo-demo-agent"),
 	      "a directory already saying the project's name is not prefixed")
 	# The old name, typed from habit, is answered with the new one.
@@ -31536,14 +31541,15 @@ def _two_offer_tree(t):
 def a_name_moved_off_a_directory_offers_the_lines_that_keep_it(t):
 	"""section 630: the rename away from a directory is a guess, said so.
 
-	`a/a.c' would be built as `a', the directory it lives in, so
+	`tools/a.c' would be built as `a', and `a/' is a directory, so
 	fmake calls it `<tree>_a'. (`a/main.c' was the fixture until section
-	677 named it `<tree>-a', which meets no directory.) That message named @target and fmake.toml
-	and left the reader to work out what to write; since section 629 a
+	677 named it `<tree>-a', which meets no directory.) That message
+	named @target and fmake.toml and left the reader to work out what to write; since section 629 a
 	guess prints the lines that settle it. Asserted by pasting them: the
 	name is kept and the warning goes.
 	"""
-	t.write("a/a.c", "int main(void){ return 0; }\n")
+	t.write("a/notes.txt", "not a source\n")
+	t.write("tools/a.c", "int main(void){ return 0; }\n")
 	r = t.fmake()
 	out = r.stdout + r.stderr
 	name = os.path.basename(t.dir) + "_a"

@@ -305,7 +305,7 @@ is not in the sources.
 | situ: which schemas to compile | **Always** — a source includes the header a schema would write | `[situ] flags` for the rung |
 | Vendored submodules | **Always** — `.gitmodules`, fetched before the tree is read | `--no-submodules` declines it |
 | A project vendored twice | **Always** — the nested copy of a repository a shallower submodule already is, left out and named | `[project] exclude` the top copy to build the nested one |
-| A program's name | **Almost always** — the file; for `main.c` the project and its directory, so `gui/main.c` is `<project>-gui` and never a bare `gui`; where two programs' files share a name, their directories, which it reports as a guess | `@target`, `[target.*] name` |
+| A program's name | **Almost always** — the file; for `main.c`, or a file named like its directory, the project and the directory, so `gui/main.c` and `gui/gui.c` are `<project>-gui` and never a bare `gui`; where two programs' files share a name, their directories, which it reports as a guess | `@target`, `[target.*] name` |
 | A library or shared object | **Never** — nothing in a source says "this is a library" | `@kind static\|shared\|library\|module` |
 | Which programs are tests | **Sometimes** — a test directory or a `test_` name; `tests/live/` is the `live` group | `@test`, `@test no` |
 | Which programs ship | **Sometimes** — every program does, a module never does, and a program under `example/` does not | `@install no`, `@install yes`, `[target.*] install` |
@@ -1633,9 +1633,10 @@ not.
 
 **A program named after a directory that already exists.**
 `tool/main.c` builds `<project>-tool`, so it no longer meets `tool/`; a
-file named like a directory still can. `tool/tool.c` wants to be `tool`,
-and is renamed `<project>_tool` with a note saying so. Where even that is
-taken -- `demo/main.c` in a project called `demo` --
+file named like some other directory still can. `bin/tool.c` wants to be
+`tool` while `tool/` exists, and is renamed `<project>_tool` with a note
+saying so. Where even that is taken -- `demo/main.c` in a project called
+`demo` --
 
 ```
 !!! target 'demo' (from demo/main.c) would be written over a directory of that name.

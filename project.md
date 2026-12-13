@@ -51036,6 +51036,14 @@ overrides here spelled `<project>-<dir>` by hand.
 
 **What does not move.**
 
+- **A file named exactly like its directory is the directory's name**,
+  said twice, and is treated as one: `agent/agent.c` is `hull-agent`,
+  which hull's fmake.toml had spelled by hand for the reason `gui` was.
+  Measured over the siblings' own files (submodules aside): bbq-predictor's
+  `src/serve/serve.c` becomes `bbq-predictor-serve`, qtty's
+  `spike/spike.cpp` `qtty-spike`, and mstflint's three
+  `flint/flint.cpp`-shaped tools gain its directory's name; hull's is
+  already overridden. A file named for some *other* word is untouched.
 - **A file's own name.** `tools/fuzzd.c` is `fuzzd`: the author chose
   that word for that program, and section 621's measurement still holds
   -- renaming every program alone in its directory would make
@@ -51059,8 +51067,9 @@ overrides here spelled `<project>-<dir>` by hand.
 The separator is `-` because all nine overrides used it, and it is what
 Debian and $bindir use. The older directory-collision rename (section 15,
 `<project>_<name>`) keeps its underscore: it still rescues a program whose
-*file* is named like a directory at the root, `test/test.c`, and changing
-its spelling would rename programs this decision does not reach.
+*file* is named like another directory at the root -- `bin/tool.c`
+beside `tool/` -- and changing its spelling would rename programs this
+decision does not reach.
 
 **Not a guess, so not announced.** Section 629's rule -- say a guess every
 build, with the lines that settle it -- covers names fmake chose because
@@ -51097,10 +51106,13 @@ section 621.
 Case `a_program_named_after_its_directory_carries_the_project_name`:
 `gui/main.c` with `[target.gui]` setting a define the program returns,
 `cli/main.c` renamed by `name =`, `demo-agent/main.c`, and `tools/zap.c`.
-With the rename disabled it fails. The case pinning the older
-collision rename moved its fixture from `test/main.c` to `test/test.c`,
+With the rename disabled it fails, and `probe/probe.c` in it fails with
+the file-named-like-its-directory clause disabled. The two cases pinning
+the older collision rename moved to a file named for another directory
+at the root -- `tests/test.c` beside `test/`, `tools/a.c` beside `a/` --
 since a directory-named program no longer meets that collision:
-`a_project_name_that_prefixes_a_target_still_qualifies_it`.
+`a_project_name_that_prefixes_a_target_still_qualifies_it` and
+`a_name_moved_off_a_directory_offers_the_lines_that_keep_it`.
 
 **The old name on the command line** is answered with the new one.
 `fmake gui`, typed from habit or from a script written before this, got

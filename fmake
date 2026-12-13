@@ -15113,15 +15113,22 @@ def project_qualified_name(rel, project):
     2026-12-13 -- "we can't use a generic name like gui" -- so a program
     whose name comes from its directory carries the project's in front.
 
+    The same for a file named exactly like its directory, `agent/agent.c',
+    whose name is the directory's said twice.
+
     None where the name is the file's own (`tools/fuzzd.c' is `fuzzd': the
     author chose it), where the file sits at the root (the name is already
     the project's), and where the directory already says the project's
     name as a word -- `hydra-agent/main.c' is not `hydra-hydra-agent'.
     """
-	if os.path.splitext(os.path.basename(rel))[0] != "main" \
-	        and os.path.basename(rel) not in CRATE_ROOTS:
-		return None
+	stem = os.path.splitext(os.path.basename(rel))[0]
 	base = directory_name(rel)
+	# `agent/agent.c' is the directory's name too, said twice: hull's
+	# fmake.toml renamed it to `hull-agent' by hand for the reason `gui'
+	# was. A file named for some OTHER directory is still its own name.
+	if stem != "main" and os.path.basename(rel) not in CRATE_ROOTS \
+	        and stem != base:
+		return None
 	if not base or not project or base == project \
 	        or base.startswith((project + "-", project + "_")):
 		return None
