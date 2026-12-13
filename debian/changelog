@@ -1,3 +1,11 @@
+fmake (1.01-009) unstable; urgency=medium
+
+  * A header compiled out names the macro that opens it, a switch in the
+    tree's own header is reported too, and an undeclared call names the
+    guard on the header that declares it.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Sun, 13 Dec 2026 04:41:06 +0100
+
 fmake (1.01-008) unstable; urgency=medium
 
   * A header missing from a directory of the tree's own is said to be the
