@@ -43675,6 +43675,14 @@ def a_switch_in_the_trees_own_header_is_reported(t):
 	out = r.stdout + r.stderr
 	check("the preprocessor did not take" not in out,
 	      f"MSDOS names a platform, not a feature: {out}")
+	# mstflint's compatibility.h guards <asm/byteorder.h> with
+	# __CYGWIN32__, and fmake told a Linux build to define it.
+	t.write("conf.h", "#pragma once\n#if defined(__CYGWIN32__)\n"
+	        "#include <dlfcn.h>\n#endif\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("__CYGWIN32__" not in out,
+	      f"__CYGWIN32__ names a platform, not a feature: {out}")
 
 
 @case

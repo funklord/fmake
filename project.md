@@ -740,7 +740,8 @@ several times.
 
 Make and its descendants ask you to describe a build that is, for most desktop
 programs, entirely predictable from the source tree itself. A directory with a
-`main.c` in it wants to become a program called after the directory. A file that
+`main.c` in it wants to become a program called after the project and the
+directory (§677). A file that
 does `#include <SDL2/SDL.h>` wants `sdl2` linked. A `foo.c` next to a `foo.h`
 that somebody includes wants to be compiled and linked in.
 
@@ -50990,6 +50991,17 @@ that tree.
 
 Case `a_switch_in_the_trees_own_header_is_reported`, with an `MSDOS`
 guard as the control. With the header half disabled it fails.
+
+**And the platform list was short of real spellings.** Building mstflint
+with 1.01-010, its `common/compatibility.h:223` guards `<asm/byteorder.h>`
+with `__CYGWIN32__`, and the note told a Linux build to define it.
+`RE_PLATFORM_MACRO` gained `__CYGWIN32__`, `__WIN32__`, `_WIN32_WCE`,
+`__DJGPP__`, `__BEOS__`, the older Unix names (`__sun__`, `__SVR4`,
+`__hpux__`, `__osf__`, `__linux`, `__MVS__`) and MSVC's and the older
+architecture macros (`_M_IX86`, `_M_X64`, `__ia64__`, `__alpha__`,
+`__ppc__` and kin). mstflint's notes went from three to two, both real
+switches (`HAVE_CONFIG_H`, `UEFI_BUILD`). The case's MSDOS control gained
+a `__CYGWIN32__` twin, which fails without the addition.
 
 ## 676. An undeclared call names the guard on the header that declares it
 

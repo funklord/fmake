@@ -1014,7 +1014,10 @@ RE_PP_COND = re.compile(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)$
 RE_PLATFORM_MACRO = re.compile(
     r"\b(?:WIN32|WIN64|_WINDOWS|WINDOWS|MSDOS|__MSDOS__|OS2|__OS2__|VMS|__VMS"
     r"|_MSC_VER|__TURBOC__|__BORLANDC__|__WATCOMC__|AMIGA|__amigaos__"
-    r"|macintosh"
+    r"|macintosh|__CYGWIN32__|__WIN32__|_WIN32_WCE|__DJGPP__|__BEOS__"
+    r"|__sun__|__SVR4|__svr4__|__hpux__|__osf__|__linux|__MVS__"
+    r"|_M_IX86|_M_X64|_M_AMD64|_M_ARM|_M_ARM64|__ia64__|__alpha__|__hppa__"
+    r"|__m68k__|__ppc__|__PPC__|__ppc64__"
     r"|_WIN32|_WIN64|__CYGWIN__|__MINGW(?:32|64)__|__APPLE__|__MACH__"
     r"|__ANDROID__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__"
     r"|__OpenBSD__|__NetBSD__|__DragonFly__|__sun|__EMSCRIPTEN__|__wasm__"
