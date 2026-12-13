@@ -47810,6 +47810,54 @@ def run_case(c, _again=False):
 		t.cleanup()
 
 
+@case
+def no_function_in_fmake_shadows_a_module_function_it_calls(t):
+	"""A local named like a module-level function makes the name local
+	to the whole function, and every call above the assignment dies.
+
+	Twice: 36978c4 in eject_make and aa56c4e in build_with, both a loop
+	variable called `_rel' beside calls to `_rel()'. The second turned
+	`--run' on a file with no main(), and the refusal to overwrite a file
+	the build did not write, into UnboundLocalError tracebacks -- found by
+	the full suite, a run after the commit that caused it. A parameter is
+	exempt: `_relpath' binds the real function as a default on purpose.
+	"""
+	tree = ast.parse(open(FMAKE).read())
+	funcs = {n.name for n in tree.body
+	         if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+
+	def own_nodes(fn):
+		todo = list(fn.body)
+		while todo:
+			n = todo.pop()
+			yield n
+			if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+			                  ast.Lambda, ast.ClassDef)):
+				continue
+			todo.extend(ast.iter_child_nodes(n))
+
+	bad = []
+	for fn in ast.walk(tree):
+		if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+			continue
+		stores, loads, declared = set(), set(), set()
+		for n in own_nodes(fn):
+			if isinstance(n, (ast.Global, ast.Nonlocal)):
+				declared.update(n.names)
+			elif isinstance(n, ast.Name):
+				(loads if isinstance(n.ctx, ast.Load) else stores).add(n.id)
+			elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+			                    ast.ClassDef)):
+				stores.add(n.name)
+		for name in sorted((stores & loads & funcs) - declared):
+			bad.append(f"{fn.name} (line {fn.lineno}): {name}")
+	check(len(funcs) > 100,
+	      f"the parse found {len(funcs)} module functions, so nothing "
+	      f"here was checked")
+	check(not bad, "a local shadows a module function it also calls:\n  "
+	      + "\n  ".join(bad))
+
+
 def main(argv):
 	global KEEP, JOBS
 	pats = [a for a in argv if not a.startswith("-")]
