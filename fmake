@@ -10036,6 +10036,55 @@ def _tree_directory_of(name, root, blame, cfg):
 	return None
 
 
+def _tree_build_writes(name, root, blame):
+	"""Where the tree's own build says it writes a missing header, or None.
+
+    `hal9001_config.h' is written by hal9001's Makefile from a Kconfig
+    defconfig, and fmake told the reader to install a package for it --
+    fifty files' worth. Only evidence that the build WRITES the name
+    counts, because a build file also names headers it merely checks for
+    (`AC_CHECK_HEADERS', `check_include_file'), and those are packages:
+
+      a make rule whose target is the header;
+      a CMake or meson `configure_file' whose output it is;
+      a `NAME.in' or `NAME.cmake' template at the root or beside the file.
+
+    Returns (place, what) for the note, `place' a path or `path:line'.
+    """
+	base = os.path.basename(name)
+	word = re.escape(base)
+	for d in dict.fromkeys(("", os.path.dirname(blame or ""))):
+		for ext in (".in", ".cmake"):
+			rel = os.path.join(d, base + ext)
+			if os.path.isfile(os.path.join(root, rel)):
+				return rel, "is its template"
+	# A make rule is one line; a configure_file() call may span several,
+	# so those are searched over the whole text and the line counted.
+	tests = (
+		(("Makefile", "GNUmakefile", "makefile"), re.M,
+		 r"^[^\t#=\n]*(?<![\w.-])" + word + r"(?![\w.-])[^=\n]*?:(?!=)"),
+		(("CMakeLists.txt",), re.I,
+		 r"configure_file\s*\([^)]*(?<![\w.-])" + word + r"(?![\w.-])"),
+		(("meson.build",), 0,
+		 r"output\s*:\s*['\"]" + word + r"['\"]"),
+	)
+	for files, flags, pat in tests:
+		for f in files:
+			path = os.path.join(root, f)
+			try:
+				if os.path.getsize(path) > 4 << 20:
+					continue
+				with open(path, errors="replace") as fh:
+					text = fh.read()
+			except OSError:
+				continue
+			m = re.search(pat, text, flags)
+			if m:
+				return f"{f}:{text.count(chr(10), 0, m.start()) + 1}", \
+				       "writes it"
+	return None
+
+
 _ARCH_CHECKED = set()
 # Said once per name rather than once per object, for the same reason
 # `_ARCH_CHECKED' exists: a line repeated per translation unit reads as
@@ -10952,8 +11001,20 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 								     f"how it is made; a [generate] rule "
 								     f"in {CONF_FILE} makes it here")
 						else:
-							note(f"if it comes from a package, install it "
-							     f"or name it with @pkg")
+							# Section 679: the tree's own build names it as
+							# something it writes.
+							_writes = (None if _outside else
+							           _tree_build_writes(miss, root, blame))
+							if _writes:
+								_wp, _ww = _writes
+								note(f"{_wp} {_ww}: {os.path.basename(miss)} "
+								     f"is made by this tree's own build, not "
+								     f"installed from a package -- run that "
+								     f"step first, or a [generate] rule in "
+								     f"{CONF_FILE} makes it here")
+							else:
+								note(f"if it comes from a package, install "
+								     f"it or name it with @pkg")
 						# `@pkg', `@os' and `@arch' are read from SOURCES, and
 						# fmake warns in as many words when it finds one in a
 						# header. So where the blamed file IS a header -- which

@@ -23755,6 +23755,48 @@ def a_missing_header_in_a_directory_of_the_tree_is_not_a_package(t):
 
 
 @case
+def a_header_the_trees_own_build_writes_is_not_a_package(t):
+	"""hal9001's Makefile writes hal9001_config.h from a Kconfig
+	defconfig, and fmake told the reader of fifty files to install a
+	package. Section 679: a make rule whose target is the header, a
+	configure_file() that outputs it, or a template beside it, is named
+	instead.
+
+	The control is a Makefile that names the header only as something a
+	rule NEEDS -- the shape of a package header a build file mentions --
+	which keeps the package advice."""
+	t.write("Makefile", "all: app\n\n"
+	        "app_config.h: Kconfig\n\tpython3 gen.py > $@\n")
+	t.write("main.c", "#include \"app_config.h\"\n"
+	        "int main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0, f"a missing header should fail: {out}")
+	check("Makefile:3 writes it" in out
+	      and "made by this tree's own build" in out,
+	      f"the make rule that writes it was not named: {out}")
+	check("install it or name it with @pkg" not in out,
+	      f"a header the tree writes was called a package: {out}")
+
+	# A template beside it, the autotools and CMake shape.
+	t.write("Makefile", "all: app\n")
+	t.write("app_config.h.in", "#undef HAVE_THING\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("app_config.h.in is its template" in out,
+	      f"the template was not named: {out}")
+	os.remove(os.path.join(t.dir, "app_config.h.in"))
+
+	# Control: only needed by a rule, never written.
+	t.write("Makefile", "main.o: main.c app_config.h\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("install it or name it with @pkg" in out
+	      and "made by this tree's own build" not in out,
+	      f"a header a rule only needs is not one the tree writes: {out}")
+
+
+@case
 def many_programs_skipped_for_one_cause_are_one_line(t):
 	"""Every hal9001 example includes the header its Kconfig step
 	writes, and fmake printed `X skipped: X/main.c did not compile'

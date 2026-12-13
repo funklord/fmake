@@ -728,6 +728,7 @@ that had been green about nothing for five commits ·
 [676. An undeclared call names the guard on the header that declares it](#676-an-undeclared-call-names-the-guard-on-the-header-that-declares-it)
 [677. A program named after its directory carries the project's name](#677-a-program-named-after-its-directory-carries-the-projects-name)
 [678. A hundred lines about one cause are one line](#678-a-hundred-lines-about-one-cause-are-one-line)
+[679. A header the tree's own build writes is not a package](#679-a-header-the-trees-own-build-writes-is-not-a-package)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51147,3 +51148,36 @@ build with four host archives; skipped without a cross compiler) and
 the second the three-or-fewer form too (the one-archive form stays
 pinned by `a_foreign_archive_is_refused_by_name`). Each fails with its
 threshold raised.
+
+## 679. A header the tree's own build writes is not a package
+
+Found by building hal9001 once section 677 let it plan, beside section
+678. Every example
+includes `hal9001_config.h`, which its Makefile writes from a Kconfig
+defconfig, and fmake answered fifty files with *if it comes from a
+package, install it or name it with @pkg*. Section 673 caught the shape
+where the header's *directory* is the tree's; this one has no directory
+part.
+
+**Only evidence that the build writes the name counts**, because build
+files also name headers they merely look for -- `AC_CHECK_HEADERS`,
+CMake's `check_include_file` -- and those are packages. So three
+witnesses, and no others:
+
+- a make rule (`Makefile`, `GNUmakefile`, `makefile` at the root) whose
+  *target* is the header -- left of the colon, not a prerequisite;
+- a CMake `configure_file(...)` or meson `output:` naming it;
+- a `NAME.in` or `NAME.cmake` template at the root or beside the
+  including file -- autotools' `config.h.in`, CMake's `config.h.cmake`.
+
+Then the note names the place -- *Makefile:70 writes it: hal9001_config.h
+is made by this tree's own build, not installed from a package -- run
+that step first, or a [generate] rule in fmake.toml makes it here* -- in
+place of the package advice. `configure.ac` is deliberately not read: it
+names every header it checks for. Kconfig is not read either; in hal9001
+it mentions the header only in a comment.
+
+Case `a_header_the_trees_own_build_writes_is_not_a_package`: the make
+rule, then the template, then the control -- a Makefile naming the header
+only as a prerequisite, which keeps the package advice. With the lookup
+disabled it fails.
