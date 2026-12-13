@@ -181,7 +181,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-007"
+VERSION     = "1.01-008"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
