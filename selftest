@@ -42460,6 +42460,48 @@ def a_source_proposed_through_an_unopened_include_is_only_a_guess(t):
 
 
 @case
+def a_source_its_own_header_switched_off_is_not_a_failure(t):
+	"""Section 684. snurra's spectrum.h declares three functions under
+	`#ifdef CONFIG_SNURRA_EQ_LINE' and defines them inline in the `#else',
+	so with the option off spectrum.cpp redefines all three. Its own build
+	leaves the file out; fmake compiled it, linked the program without it,
+	and exited 1. It is said, with the macro, and is not a failure; with
+	the macro defined the file is compiled and linked.
+
+	Two controls stay failures: a redefinition the header makes whatever
+	is defined, whose only condition is its include guard, and a switched
+	off source with a second error of its own."""
+	head = ("#ifndef EQ_H\n#define EQ_H\n#ifdef CONFIG_EQ\nint eq(void);\n"
+	        "#else\nstatic inline int eq(void) { return 0; }\n#endif\n"
+	        "#endif\n")
+	body = '#include "eq.h"\nint eq(void) { return 3; }\n'
+	t.write("eq.h", head)
+	t.write("eq.c", body)
+	t.write("main.c", '#include "eq.h"\nint main(void){ return eq(); }\n')
+	for cc in ("gcc", "clang"):
+		if not shutil.which(cc):
+			continue
+		r = t.fmake("-o", "out", env={"CC": cc})
+		out = r.stdout + r.stderr
+		check(r.returncode == 0, f"{cc}: an option switched off failed the "
+		      f"build: {out}")
+		check("eq.h defines the same functions itself while CONFIG_EQ is "
+		      "not defined" in out, f"{cc}: not said: {out}")
+	r = t.fmake("-o", "out", "--cflags=-DCONFIG_EQ")
+	check(r.returncode == 0 and t.run("out/" + os.path.basename(
+	      t.dir)).returncode == 3, f"switched on: {r.stdout}{r.stderr}")
+
+	t.write("eq.c", body + "int more(void) { return nope; }\n")
+	r = t.fmake("-o", "out")
+	check(r.returncode != 0, f"a second error was excused: {r.stdout}")
+	t.write("eq.c", body)
+	t.write("eq.h", "#ifndef EQ_H\n#define EQ_H\n"
+	        "static inline int eq(void) { return 0; }\n#endif\n")
+	r = t.fmake("-o", "out")
+	check(r.returncode != 0, f"an include guard is no option: {r.stdout}")
+
+
+@case
 def a_submodule_inside_an_excluded_directory_is_not_fetched(t):
 	"""Section 663. beerssh excludes `fuzznet' -- it builds none of it --
 	and fmake still fetched fuzznet's five submodules, and `fmake -n'

@@ -733,6 +733,7 @@ that had been green about nothing for five commits ·
 [681. A directory fmake.toml names and the tree has not made yet](#681-a-directory-fmaketoml-names-and-the-tree-has-not-made-yet)
 [682. A library the configuration names and the linker cannot find](#682-a-library-the-configuration-names-and-the-linker-cannot-find)
 [683. Compiles shared with other machines](#683-compiles-shared-with-other-machines)
+[684. A source its own header switched off](#684-a-source-its-own-header-switched-off)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51409,3 +51410,27 @@ Cases `compiles_go_through_icecream_where_its_daemon_answers` and
 `share_runs_a_make_whose_headers_still_count`, with a stand-in `icecc`
 that loses the target as the real one does, so they run where there is no
 icecream. The rest of the suite runs with `ICECC=disable`.
+
+## 684. A source its own header switched off
+
+snurra has options. `spectrum.h` declares three functions under `#ifdef
+CONFIG_SNURRA_EQ_LINE` and defines them inline in the `#else`, and
+snurra's own build leaves `spectrum.cpp` out when the option is off.
+fmake proposed the source because the header is opened, compiled it,
+got three redefinitions, linked the program without it, and exited 1.
+
+Section 667 keeps a broken source a failure when a linked unit opened its
+header, because the program then reads its declarations. Here it reads
+the header's own definitions instead, and the compiler says so: every
+error is a redefinition of something defined in a header of the tree. So
+where that is all that is wrong, where the header's definition is there
+because one macro is unset, and where every target linked, the source is
+said and does not fail the build. The line names the macro, for `[project]
+defines`, and `exclude` for a tree that means to leave it out.
+
+An include guard is also a macro that is unset where the definition
+stands, so a name the header defines itself does not count. A source with
+any other error is broken.
+
+Case `a_source_its_own_header_switched_off_is_not_a_failure`, whose
+controls are those two.

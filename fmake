@@ -7929,6 +7929,8 @@ class Config:
 		# whether the reader chose the width. See `sharing'.
 		self.shares = None
 		self.shareable = {}
+		# {unit key: (header, macro)}; see `_stubbed_by_header'.
+		self.stubbed = {}
 		self.said_shared = False
 		self.jobs_named = bool(getattr(args, "jobs", 0))
 		self.cc      = (os.environ.get("CC") or tool.get("cc")
@@ -10552,6 +10554,78 @@ def _guarded_declaration(msg, hit, root, cfg):
 	return None
 
 
+RE_DIAG_AT = re.compile(r"^(\S.*?):(\d+):(?:\d+:)? (?:fatal )?"
+                        r"(error|note): (.*)$", re.M)
+RE_IF_NAME = re.compile(r"[ \t]*#[ \t]*(?:(ifdef|ifndef)[ \t]+(\w+)"
+                        r"|(if)[ \t]+(!?)[ \t]*defined[ \t]*\(?[ \t]*(\w+)"
+                        r"[ \t]*\)?[ \t]*(?:/[/*].*)?$"
+                        r"|(if|elif|else|endif)\b)")
+
+
+def _unset_macro_at(path, lineno):
+	"""The macro whose absence lets a line of this file through, or None.
+
+    The innermost one, and only where the condition is that macro alone:
+    the `#else' of an `#ifdef NAME', or the body of an `#ifndef NAME'. Not
+    a name the file defines itself, which is an include guard.
+    """
+	try:
+		with open(path, errors="replace") as fh:
+			lines = fh.read().split("\n")[:lineno - 1]
+	except OSError:
+		return None
+	held = []
+	for line in lines:
+		m = RE_IF_NAME.match(line)
+		if not m:
+			continue
+		word = m.group(1) or m.group(3) or m.group(6)
+		if word in ("ifdef", "ifndef", "if"):
+			name = m.group(2) or m.group(5)
+			held.append((name, word == "ifndef" or m.group(4) == "!"))
+		elif held and word == "else":
+			held[-1] = (held[-1][0], not held[-1][1])
+		elif held and word == "elif":
+			held[-1] = (None, False)
+		elif held and word == "endif":
+			held.pop()
+	own = set(re.findall(r"^[ \t]*#[ \t]*define[ \t]+(\w+)",
+	                     "\n".join(lines), re.M))
+	return next((name for name, unset in reversed(held)
+	             if name and unset and name not in own), None)
+
+
+def _stubbed_by_header(u, err, root):
+	"""The header that defines what this source does, and the macro.
+
+    (header, macro) where every error is a redefinition of something a
+    header of the tree defines because the macro is unset. That is an
+    option switched off: the header gives its users inline stand-ins and
+    the build that knows the option leaves the source out (section 684).
+    Anything else among the errors, and the source is simply broken.
+    """
+	errors, where = 0, set()
+	for path, line, kind, text in RE_DIAG_AT.findall(err):
+		if kind == "error":
+			if not text.startswith("redefinition of "):
+				return None
+			errors += 1
+		elif ("previously defined here" in text
+		      or "previous definition" in text):
+			where.add((os.path.join(root, path), int(line)))
+	if not errors or len(where) < errors:
+		return None
+	found = set()
+	for path, line in where:
+		rel = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+		macro = _unset_macro_at(path, line)
+		if (not macro or rel.startswith("..") or rel == u.rel
+		        or os.path.splitext(rel)[1] not in HDR_EXTS):
+			return None
+		found.add((rel, macro))
+	return found.pop() if len(found) == 1 else None
+
+
 # ---------------------------------------------------------------------------
 # Compiling on other machines (section 683)
 # ---------------------------------------------------------------------------
@@ -11534,6 +11608,9 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			u.undef, u.strong, u.weak = set(), set(), set()
 			u.compiled = True
 			broken.add(u.key)
+			_stub = _stubbed_by_header(u, _err, root)
+			if _stub:
+				cfg.stubbed[u.key] = _stub
 			cache.objects.pop(u.key + cfg.object_slot, None)
 
 	if dry_run:
@@ -22466,6 +22543,21 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 						            for d in deps}
 			for key in _left:
 				rel = key.partition("\0")[0]
+				# Or one whose own header has switched it off
+				# (section 684): everything it defines is there
+				# already, inline, so there is nothing it could have
+				# given the link.
+				if key in cfg.stubbed:
+					_hdr, _macro = cfg.stubbed[key]
+					broken.discard(key)
+					warn(f"{rel} did not compile, and every target "
+					     f"linked without it: {_hdr} defines the same "
+					     f"functions itself while {_macro} is not "
+					     f"defined.\n    [project] defines = "
+					     f"[\"{_macro}\"] switches {rel} on, and "
+					     f"[project] exclude leaves it out without a "
+					     f"word")
+					continue
 				_hdrs = [h for h in proj.hdrs
 				         if proj.sibling_source(h) == rel]
 				if not _hdrs or any(
