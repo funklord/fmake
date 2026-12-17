@@ -737,6 +737,7 @@ that had been green about nothing for five commits ·
 [685. A new fmake keeps the objects](#685-a-new-fmake-keeps-the-objects)
 [686. Half of a build with nothing to do](#686-half-of-a-build-with-nothing-to-do)
 [687. A file called .a that is no archive](#687-a-file-called-a-that-is-no-archive)
+[688. An excused failure is remembered](#688-an-excused-failure-is-remembered)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -2746,6 +2747,7 @@ rather than code, and one lesson about testing.
   might be outside it — an installed header, a corrected include path — and a
   cached failure would hide that. Correct, but it means §8's
   build-twice-compiles-nothing property holds only for trees that build.
+  A file excused because no target wanted it is not retried: section 688.
 - **A fixture that quietly tests nothing is the hardest kind of wrong.** The
   library-signature case took three attempts, and both failures were the
   fixture rather than the tool: first the library's source sat inside the
@@ -51525,3 +51527,27 @@ goes on to nm, which says why.
 
 Case `a_file_called_dot_a_that_is_no_archive_is_passed_over`, whose
 control is an ordinary and a thin archive that the program needs.
+
+## 688. An excused failure is remembered
+
+Sections 667 and 684 excuse a source that failed and that nothing needed.
+The build then succeeds, and section 8 says the next one compiles
+nothing, but such a source was compiled again by every build, to fail
+again: snurra's `spectrum.cpp`, each time. Section 600's guesses already
+had a memory for this, `bad_guess`, and these two did not.
+
+`excused` holds the failure with what it depends on: the command, the
+source, and every header of the tree the source reaches by its text, as
+gcc writes no depfile for a compile that failed. While that stands the
+source is not compiled, and whether it is excused is still asked in full
+at the end of every build, so the line about it is printed each time.
+Any of them changing, a failed target, or `-B`, and it is compiled again.
+`--explain`, `--eject` and the compilation database do not use it, since
+they never reach the link that does the excusing.
+
+The cases for 667 and 684 each build a second time and compile nothing,
+and 667's then changes the header and sees it tried again.
+
+In the same pass `tool/sibling_sweep.py` stopped calling a tree that ran
+out of time a failure, and leaves the number of jobs to fmake: its four
+kept icecream from helping, and three trees read as broken.

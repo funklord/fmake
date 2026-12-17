@@ -42490,6 +42490,14 @@ def a_source_proposed_through_an_unopened_include_is_only_a_guess(t):
 	check("gone.c did not compile, and every target linked without it"
 	      in out and "never opened" in out,
 	      f"the guess is not said, so its failure vanished silently: {out}")
+	# Section 688: nor compiled again to fail again, until something it
+	# is made from changes.
+	r = t.fmake()
+	check(r.returncode == 0 and not compiled(r) and "never opened" in r.stdout,
+	      f"an excused source was compiled again, or forgotten: {r.stdout}")
+	t.write("gone.h", "void gone(void);\n#define NEW 1\n")
+	check("gone.c" in compiled(t.fmake()),
+	      "its header changed, and it was not tried again")
 
 	t.write("main.c", '#include "gone.h"\nint main(void){ return 0; }\n')
 	r = t.fmake()
@@ -42527,6 +42535,11 @@ def a_source_its_own_header_switched_off_is_not_a_failure(t):
 		      f"build: {out}")
 		check("eq.h defines the same functions itself while CONFIG_EQ is "
 		      "not defined" in out, f"{cc}: not said: {out}")
+		again = t.fmake("-o", "out", env={"CC": cc})
+		check(again.returncode == 0 and not compiled(again),
+		      f"{cc}: compiled again to fail again: {again.stdout}")
+		check("while CONFIG_EQ is not defined" in again.stdout,
+		      f"{cc}: said once and then forgotten: {again.stdout}")
 	r = t.fmake("-o", "out", "--cflags=-DCONFIG_EQ")
 	check(r.returncode == 0 and t.run("out/" + os.path.basename(
 	      t.dir)).returncode == 3, f"switched on: {r.stdout}{r.stderr}")

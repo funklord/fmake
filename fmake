@@ -182,7 +182,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-015"
+VERSION     = "1.01-016"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -7931,6 +7931,9 @@ class Config:
 		self.shareable = {}
 		# {unit key: (header, macro)}; see `_stubbed_by_header'.
 		self.stubbed = {}
+		# Set by the build: whether a unit failed last time, was excused,
+		# and would fail the same way. See `excused_again'.
+		self.excused_again = None
 		self.said_shared = False
 		self.jobs_named = bool(getattr(args, "jobs", 0))
 		self.cc      = (os.environ.get("CC") or tool.get("cc")
@@ -8846,7 +8849,7 @@ class Cache:
 	# themselves were already gone from disk; only the entries naming them
 	# stayed.
 	STAMP_STORES = ("moc", "rcc", "uic", "situ", "nomain", "links",
-	                "bad_guess")
+	                "bad_guess", "excused")
 
 	def _retire_stamp_ghosts(self):
 		"""Drop stamp entries whose path has gone, on sight.
@@ -10964,6 +10967,13 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			u.weak   = set(ent["w"])
 			u.compiled = True
 			vinfo(f"cached {u.rel}")
+			continue
+		if cfg.excused_again and not dry_run and cfg.excused_again(u):
+			u.undef, u.strong, u.weak = set(), set(), set()
+			u.compiled = True
+			broken.add(u.key)
+			vinfo(f"not compiled again, as nothing it failed over has "
+			      f"changed: {u.rel}")
 			continue
 		todo.append(u)
 
@@ -19844,6 +19854,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		cache.objects.clear()
 		cache.data.pop("links", None)
 		cache.data.pop("bad_guess", None)
+		cache.data.pop("excused", None)
 
 	# ---- vendored archives --------------------------------------------
 	# Anything fmake builds itself is not one of these. A static target
@@ -19970,6 +19981,40 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			return False
 		return all(cache.hash_of(os.path.join(root, r), r) == h
 		           for r, h in was.items())
+	excused = cache.data.setdefault("excused", {})
+
+	def excuse_stamp(key):
+		"""What an excused failure depends on (section 688).
+
+        The headers from the text, since gcc writes no depfile for a
+        compile that failed: every one of the tree's that the source can
+        reach. One installed outside the tree is not seen, and does not
+        need to be. The file is excused because no target wants it, which
+        is asked again in every build; `-B' compiles it again.
+        """
+		u = units.get(key)
+		if u is None:
+			return None
+		parts = [cfg.key, command_key(u, cfg, incflags)]
+		for rel in [u.rel, *sorted(proj.reachable_headers([u.rel]))]:
+			parts.append(rel + ":" + (cache.hash_of(
+				os.path.join(root, rel), rel) or "?"))
+		return sha("|".join(parts))
+
+	def excused_again(u):
+		"""Whether this unit would only fail as it did, and be excused."""
+		held = excused.get(u.key)
+		if not held:
+			return False
+		stamp, _, stub = held.partition("|")
+		if stamp != excuse_stamp(u.key):
+			return False
+		if stub:
+			cfg.stubbed[u.key] = tuple(stub.split("|", 1))
+		return True
+
+	if not (args.explain or args.eject or args.compile_commands):
+		cfg.excused_again = excused_again
 	# Generated files widening was offered and turned down. Kept so the
 	# report at the end does not give them a second, wrong reason.
 	declined_generated = set()
@@ -22624,6 +22669,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				if key in cfg.stubbed:
 					_hdr, _macro = cfg.stubbed[key]
 					broken.discard(key)
+					excused[key] = (f"{excuse_stamp(key)}|{_hdr}|"
+					                f"{_macro}")
 					warn(f"{rel} did not compile, and every target "
 					     f"linked without it: {_hdr} defines the same "
 					     f"functions itself while {_macro} is not "
@@ -22639,6 +22686,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				        for h in _hdrs):
 					continue
 				broken.discard(key)
+				excused[key] = f"{excuse_stamp(key)}|"
 				warn(f"{rel} did not compile, and every target linked "
 				     f"without it: it was proposed because it implements "
 				     f"{_hdrs[0]}, which the preprocessor never opened -- "
@@ -22647,8 +22695,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				     f"it belongs to")
 	# And none of it stands once a target has failed: a file left out on
 	# the strength of an earlier link is the first place to look.
-	elif bad_guess:
+	else:
 		bad_guess.clear()
+		excused.clear()
 	# Past the save further up, as `not_built' is, and for the same reason.
 	cache.save()
 

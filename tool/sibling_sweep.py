@@ -18,7 +18,7 @@ and the copy is removed before the next tree is fetched.
 With --build each tree is built for real by the working fmake, and a tree
 that fails is built again by the old one from a fresh copy, so a failure
 the change introduced reads REGRESSION and one that was already there
-reads `fails both'. A plan proves nothing about whether the compiler
+reads `fails both'; one that ran out of time reads SLOW. A plan proves nothing about whether the compiler
 accepts what it says.
 
 What it prints is the trees whose plans differ, with the first lines of
@@ -65,7 +65,8 @@ def plan(fmake, tree, timeout):
 
 def build(fmake, tree, timeout, jobs):
 	try:
-		r = subprocess.run([sys.executable, fmake, f"-j{jobs}"], cwd=tree,
+		r = subprocess.run([sys.executable, fmake, *([f"-j{jobs}"] if jobs else [])],
+		                   cwd=tree,
 		                   capture_output=True, text=True, errors="replace",
 		                   timeout=timeout, stdin=subprocess.DEVNULL)
 	except subprocess.TimeoutExpired:
@@ -128,6 +129,12 @@ def build_sweep(trees, old, new, timeout, jobs, lines):
 				print(f"ok   {name}")
 				subprocess.run(["rm", "-rf", "--", copy], check=True)
 				continue
+			if rc is None:
+				# Says nothing about the tree, and the old fmake would
+				# only spend as long again saying it.
+				print(f"SLOW {name}: {text}; --timeout gives it longer")
+				subprocess.run(["rm", "-rf", "--", copy], check=True)
+				continue
 			copy = fresh(path, work)
 			rc_old, _ = build(old, copy, timeout, jobs)
 			subprocess.run(["rm", "-rf", "--", copy], check=True)
@@ -159,13 +166,13 @@ def main():
 	                help="the fmake revision to compare against")
 	ap.add_argument("--new", default=os.path.join(HERE, "fmake"),
 	                help="the fmake file to compare (default: the working one)")
-	ap.add_argument("--timeout", type=int, default=600)
+	ap.add_argument("--timeout", type=int, default=1800)
 	ap.add_argument("--lines", type=int, default=12,
 	                help="diff lines to show per tree")
 	ap.add_argument("--build", action="store_true",
 	                help="build each tree, not only plan it")
-	ap.add_argument("-j", type=int, default=4, dest="jobs",
-	                help="jobs per build (default 4; the machine is shared)")
+	ap.add_argument("-j", type=int, default=0, dest="jobs",
+	                help="jobs per build (default: fmake's own choice)")
 	args = ap.parse_args()
 	signal.signal(signal.SIGTERM, _exit_on_term)
 	sys.stdout.reconfigure(line_buffering=True)

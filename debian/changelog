@@ -1,3 +1,12 @@
+fmake (1.01-016) unstable; urgency=medium
+
+  * A file called .a that is not an archive, such as 6502 assembly, no
+    longer stops the build; a git-lfs pointer is named.
+  * A source that failed and that nothing needed is not compiled again by
+    every build.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 17 Dec 2026 17:16:20 +0100
+
 fmake (1.01-015) unstable; urgency=medium
 
   * A new version of fmake keeps the objects the last one compiled, and
