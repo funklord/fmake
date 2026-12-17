@@ -51658,8 +51658,10 @@ into it.
 
 The answers are remembered by the symbol rather than with
 `scan_providers`, which keeps eight questions whole: a tree of many
-programs would push its own out. A library named by hand is linked as it
-is. `--explain` says *needed by -ltop* under what was added.
+programs would push its own out. One named by hand, through `libs`,
+`@libs`, `--ldflags` or the archive's path, is followed the same way,
+since fmake finds it by its symbols too (measured, all four). `--explain`
+says *needed by -ltop* under what was added.
 
 Case `what_a_static_library_needs_is_linked_too`. The same pass gave the
 suite a cache of its own, as it had been leaving two directories in the

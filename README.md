@@ -1721,11 +1721,6 @@ This is the one place fmake reasons from what the source appears to say
 rather than from what the compiler produced, and it is the only pitfall in
 this list that can reach a user.
 
-**What a static library named by hand needs.** A static library fmake
-chooses is followed: what its members call is looked up in turn, and the
-libraries that have it are linked after it, as `--explain` says. One named
-with `@libs` or `--ldflags` is linked as it is, so name what it needs too.
-
 **⚠ `--cflags` replaces the defaults, it does not add to them.**
 `--cflags -O0` builds with `-O0` alone — no `-Os`, and no `-Og -g` even
 under `DEBUG`. That is what makes it able to override a file's own

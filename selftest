@@ -42751,6 +42751,10 @@ def what_a_static_library_needs_is_linked_too(t):
 		      f"not said, or a member nobody pulls was followed: {out}")
 		r = t.fmake("-o", "out")
 		check("up to date" in r.stdout, f"does not settle: {r.stdout}")
+		# Named by hand, and by its path, it is followed all the same.
+		for named in (f"-L{lib} -lzqtop", os.path.join(lib, "libzqtop.a")):
+			r = t.fmake("-o", "named", f"--ldflags={named}")
+			check(r.returncode == 0, f"{named}: {r.stdout}{r.stderr}")
 		if shutil.which("make"):
 			t.write("Makefile", t.fmake("--eject", "make").stdout)
 			m = _run_in(t.dir, "make")
