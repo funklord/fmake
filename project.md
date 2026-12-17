@@ -734,6 +734,7 @@ that had been green about nothing for five commits ·
 [682. A library the configuration names and the linker cannot find](#682-a-library-the-configuration-names-and-the-linker-cannot-find)
 [683. Compiles shared with other machines](#683-compiles-shared-with-other-machines)
 [684. A source its own header switched off](#684-a-source-its-own-header-switched-off)
+[686. Half of a build with nothing to do](#686-half-of-a-build-with-nothing-to-do)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -2326,6 +2327,10 @@ rather than code, and one lesson about testing.
   step over. Whether fmake should say it was the holder's, since it
   means fmake having an opinion about how a module library is consumed:
   answered 2026-10-27, **say it**.
+
+- **Should widening skip the C++ symbols a library the includes proposed
+  already exports?** The holder's; section 426 has the question and, since
+  2026-12-17, the measurement: 130 of hydra's 392 compiles become 4.
 
 - **The widening filter cannot see header definitions.** It looks for a
   definition in a `.c`/`.cpp`, so a symbol whose definition lives in a header
@@ -33513,6 +33518,22 @@ fourth idea about the same code in one day. Whether widening should see
 library symbols at all is the holder's, and the cost to weigh is the
 number above rather than anybody's reading of it.
 
+**The probe this asked for, 2026-12-17, on hydra.** A copy of fmake was
+given the symbols the Qt libraries on hydra's link line export, and did
+not offer the mangled ones to the tree:
+
+| | offered as now | without Qt's |
+|---|---|---|
+| unresolved symbols | 2697 | 182 |
+| files compiled to look for them | 130 | 4 |
+
+hydra built either way, and the 130 are a third of what `fmake hydra`
+compiles. Only C++ names were left out, since a tree may well define a C
+function a library also has, and does not define
+`QWidget::paintEvent(QPaintEvent*)`. Best guess: do it, for the C++
+symbols of the packages the includes already proposed. It stays the
+holder's, as above.
+
 **What is already banked is the diagnosis.** Before §413 the honest answer
 to *why did a plain build compile eight test suites* was that it would
 take an afternoon; it is now one `-v` line per file, and it is what made
@@ -51405,6 +51426,10 @@ The ejected Makefile now names the target with `-MQ`, so it is right
 under any icecream; ninja with `deps = gcc` ignores the name.
 
 The wrapper also links with mold, as `tool/farm` did.
+fmake's own links do not, though hydra's relink took 27 s with mold and
+32 to 46 s with ld under load. A compile shared is the same object; a
+link by another linker is another program, and fmake's is the one that
+gets tested and installed. `LDFLAGS=-fuse-ld=mold` asks for it.
 
 Cases `compiles_go_through_icecream_where_its_daemon_answers` and
 `share_runs_a_make_whose_headers_still_count`, with a stand-in `icecc`
@@ -51434,3 +51459,21 @@ any other error is broken.
 
 Case `a_source_its_own_header_switched_off_is_not_a_failure`, whose
 controls are those two.
+
+## 686. Half of a build with nothing to do
+
+Section 8 says an incremental build is a walk over cached data. On hydra,
+130 sources and Qt WebEngine, it was 10.5 s of processor time, and the
+profile put half of it in one report: `compiled_away_includes`, which
+looks for a system include the tree's own headers hold behind a macro.
+It resolved every path in every depfile to ask whether it is in the tree,
+120,556 times, for the few thousand headers Qt has. Each is resolved once
+now.
+
+| | before | now |
+|---|---|---|
+| processor time | 10.5 s | 5.9 s |
+| elapsed, at load 60 | 20 and 24 s | 6.4 and 5.8 s |
+
+What is left is spread thin: the next largest is the include walk each
+unit gets of its own (section 655), about a seventh.

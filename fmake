@@ -15041,13 +15041,20 @@ def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
 	# include counts as opened if any unit that opened the header opened
 	# it, since what one unit's macros close another's may open.
 	prefix = os.path.realpath(root).replace(os.sep, "/") + "/"
-	via = {}
+	via, inside = {}, {}
 	for u in cl.link:
 		deps = opened.get(u.rel)
 		for d in deps or ():
-			full = os.path.realpath(d).replace(os.sep, "/")
-			if full.startswith(prefix):
-				via.setdefault(full[len(prefix):], set()).update(deps)
+			# Each path resolved once and not once per unit that opened
+			# it: hydra's 130 sources open the same few thousand Qt
+			# headers, 120,000 in all, and asking again for each was
+			# half the time of a build with nothing to do.
+			if d not in inside:
+				full = os.path.realpath(d).replace(os.sep, "/")
+				inside[d] = (full[len(prefix):]
+				             if full.startswith(prefix) else None)
+			if inside[d] is not None:
+				via.setdefault(inside[d], set()).update(deps)
 	for rel in sorted(via):
 		sc = scans.get(rel)
 		if not sc or os.path.splitext(rel)[1] not in HDR_EXTS:
