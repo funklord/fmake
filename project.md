@@ -2331,9 +2331,9 @@ rather than code, and one lesson about testing.
   means fmake having an opinion about how a module library is consumed:
   answered 2026-10-27, **say it**.
 
-- **Should widening skip the C++ symbols a library the includes proposed
-  already exports?** The holder's; section 426 has the question and, since
-  2026-12-17, the measurement: 130 of hydra's 392 compiles become 4.
+- ~~**Should widening skip the C++ symbols a library the includes proposed
+  already exports?**~~ Settled by the holder 2026-12-17: yes. Section 426
+  has the rule, and the exception qtty needs.
 
 - **The widening filter cannot see header definitions.** It looks for a
   definition in a `.c`/`.cpp`, so a symbol whose definition lives in a header
@@ -33534,9 +33534,52 @@ not offer the mangled ones to the tree:
 hydra built either way, and the 130 are a third of what `fmake hydra`
 compiles. Only C++ names were left out, since a tree may well define a C
 function a library also has, and does not define
-`QWidget::paintEvent(QPaintEvent*)`. Best guess: do it, for the C++
-symbols of the packages the includes already proposed. It stays the
-holder's, as above.
+`QWidget::paintEvent(QPaintEvent*)`. That last reason is wrong, as the
+next part says.
+
+### Settled: a library's members are the library's, unless a file says otherwise
+
+The holder, 2026-12-17: *yes, skip the C++ symbols Qt already provides,
+check how this works with qtty first*. qtty is where the plain rule
+breaks. Its `qtty/qdrag_exec.h`, which a program includes to make
+dragging work on a terminal, defines `QDrag::exec()` and
+`QDropEvent::source()` itself, and the dynamic linker takes a program's
+definition before the library's. A file skipped because Qt exports those
+two would leave a program that links with Qt's and says nothing. That is
+section 3's rule, the tree beats the library, lost in the way nobody sees.
+
+So widening leaves a symbol to the library where all of these hold:
+
+- it is a member of a class or a namespace, or a vtable or type
+  information. A free function or anything in C is looked for as before,
+  since its name is all a replacement of it would show;
+- a library the includes propose, or a target names, or the C++ runtime,
+  exports it, and the tree does not build that library itself;
+- the file in question defines no member of a class the symbol names, out
+  of line, and neither does a header of the tree it reaches. An override
+  in a class of the file's own is not one: `QDrag::exec(...) {` is written
+  only by somebody replacing it. Opening the namespace counts as well.
+
+The scan records those classes as `owners`. Rejected: comparing the whole
+qualified name, which is the second discriminator above, and which missed
+providers when it was asked of the tree's own symbols.
+
+Each tree was built with the rule and then by 1.01-016 in the same
+place, and every program compared byte for byte, 2026-12-17:
+
+| | files compiled before | now | programs |
+|---|---|---|---|
+| qtty | 36 | 25 | the same |
+| hydra | 401 | 299 | the same |
+| snurra | 335 | 265 | the same |
+| qtview | 89 | 88 | the same |
+
+snurra also found a crash in the first version, over a name that another
+part of the same function uses, which the case covers.
+
+Case `widening_leaves_a_librarys_members_to_the_library` has a library of
+its own, and replaces one of its functions from a source and one from a
+header. It fails under the plain rule, and with headers not read.
 
 **What is already banked is the diagnosis.** Before §413 the honest answer
 to *why did a plain build compile eight test suites* was that it would

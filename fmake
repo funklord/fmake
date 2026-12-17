@@ -1229,6 +1229,10 @@ RE_MEMBER_DEF = re.compile(
     r'(?:[ \t\n]*(?:const|noexcept|override|final))*'
     r'(?:[ \t\n]*:[^;{]*)?[ \t\n]*\{', re.M)
 
+# A namespace this file opens, which holds definitions written without it.
+RE_NAMESPACE_OPEN = re.compile(
+    r'(?<!\w)namespace[ \t\n]+([^\W\d][\w:]*)[ \t\n]*\{')
+
 # File-scope data. Anchored at column zero, since file-scope definitions are
 # conventionally unindented and locals are not; a miss only costs a widening
 # pass, so the heuristic is allowed to be loose.
@@ -1813,6 +1817,7 @@ def scan_source(path):
 		inc_guards = include_guards(code)
 
 	mods, rust_main = [], False
+	owners = set()
 	if lang.unit == "crate":
 		mods = rust_mods(code)
 		rust_main = bool(RE_RUST_MAIN.search(code))
@@ -1840,11 +1845,15 @@ def scan_source(path):
 			defs.add(name)
 			if owner:
 				defs.add(owner)
+				owners.add(owner)
 		defs |= set(RE_FUNC_PTR_DEF.findall(code))
 		defs |= set(RE_FUNC_PTR_OBJ.findall(code))
 		for group in RE_DATA_DEF_LIST.findall(code):
 			defs |= set(RE_DECLARATOR.findall(group))
-		defs |= set(RE_MEMBER_DEF.findall(code))
+		owners |= set(RE_MEMBER_DEF.findall(code))
+		defs |= owners
+		for name in RE_NAMESPACE_OPEN.findall(code):
+			owners |= set(name.split("::"))
 		# A global defined in a C file's inline asm, which is where a
 		# firmware's entry point often lives: hal9001's ESP32 startup.c
 		# defines `hal_esp32_entry' as `.global' and a label inside
@@ -1916,6 +1925,11 @@ def scan_source(path):
 	    # everything anybody wrote by hand, which is nearly every file.
 	    "genby":    generated_by(comments),
 	    "defs":     sorted(defs),
+	    # The classes this defines a member of, out of line, and the
+	    # namespaces it opens: who a file that replaces a library's own
+	    # function names, where one that overrides it in a class of its
+	    # own does not (section 426).
+	    "owners":   sorted(owners - {""}),
 	    "dirs":     _dirs_and_typos[0],
 	    # Recorded with the scan rather than warned about while
 	    # scanning, because a scan is cached: a warning printed here
@@ -12412,6 +12426,77 @@ def symbol_tokens(sym):
 	return {sym, sym.lstrip("_")} - {""}
 
 
+def library_members(cfg, symbols, libs, cache, jobs, want_ident=None):
+	"""Which of these symbols are C++ members that one of `libs' exports.
+
+    Only a member of a class or a namespace, and what a class brings with
+    it. A free function and everything in C is left out: a tree that
+    replaces one, `qt_message_output' or `close', says so with its name
+    alone, and nothing in the text tells it from a namesake.
+
+    Read once for each set of symbols and libraries, and remembered.
+    """
+	want = {s for s in symbols if s.startswith(
+		("_ZN", "_ZTV", "_ZTI", "_ZTS", "_ZTT", "_ZTh", "_ZTv", "_ZTc",
+		 "_ZGV"))}
+	found = {n: p for n, p in linkable_libs(lib_search_dirs(cfg)).items()
+	         if n in libs}
+	if not want or not found:
+		return set()
+	key = sha("|".join(sorted(want)) + "#" + "|".join(sorted(found))
+	          + "#" + libdir_signature(cfg) + "#" + str(want_ident))
+	store = cache.data.setdefault("library_members", {})
+	if key in store:
+		held = store[key] = store.pop(key)
+		return set(held["symbols"])
+	paths = {t for p in found.values() for t in elf_targets(p, cfg.libdirs)
+	         if not want_ident or object_identity(t, UNREADABLE) in (
+	             None, want_ident)}
+	out = set()
+	with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+		for names in pool.map(lambda t: lib_exports(cfg, t), sorted(paths)):
+			out |= want & names
+	store[key] = {"symbols": sorted(out)}
+	while len(store) > PROVIDER_KEYS_KEPT:
+		store.pop(next(iter(store)))
+	return out
+
+
+def widen_past_libraries(symbols, theirs, pool_units, owners_of):
+	"""`widen_candidates', less what only a library's symbols ask for.
+
+    `theirs' are the symbols a library this tree includes already exports.
+    In a Qt program those are most of what is unresolved, and their names,
+    paintEvent and size and eventFilter, are what every class made from
+    Qt's defines for itself: 130 of the files compiled for hydra were only
+    ever tried for them, and 4 for anything else (section 426).
+
+    The tree still beats the library. A file that replaces a library's
+    function writes `QDrag::exec(...) {' itself, or includes a header that
+    does, which is how qtty makes dragging work on a terminal; so one that
+    defines a member of the class a symbol names is offered for it. Skipped
+    instead, the program would link with Qt's and nothing would say so.
+    """
+	mine = [s for s in symbols if s not in theirs]
+	out = {u.rel: (u, names) for u, names in
+	       widen_candidates(mine, pool_units)}
+	named = {}
+	for s in theirs.intersection(symbols):
+		for tok in symbol_tokens(s):
+			named.setdefault(tok, set()).add(s)
+	for u, names in widen_candidates(theirs.intersection(symbols),
+	                                 pool_units):
+		held = {s for o in owners_of(u.rel) for s in named.get(o, ())}
+		if not held:
+			continue
+		toks = set().union(*(symbol_tokens(s) for s in held))
+		hit = toks & set(names)
+		if hit:
+			was = out[u.rel][1] if u.rel in out else []
+			out[u.rel] = (u, sorted(hit | set(was)))
+	return [out[u.rel] for u in pool_units if u.rel in out]
+
+
 def widen_candidates(symbols, pool_units):
 	"""(unit, the names it may define) for every unit worth compiling.
 
@@ -20025,6 +20110,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	arch_declined = {}
 	closures = {}
 	target_ident, vetted = None, False
+	# The libraries whose C++ members widening does not look for in the
+	# tree: what the includes proposed, what a target asks for by name, and
+	# the C++ runtime. Not one this tree builds, whose installed copy may
+	# be an older build of the very files widening is choosing between.
+	their_libs = set()
 	# Computed once, over every source in the tree rather than over the
 	# evolving candidate pool. Recomputing per pass looks thriftier, but the
 	# flags then depend on how far widening has got: a file compiled before
@@ -20035,10 +20125,28 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	if not args.no_libs:
 		every_unit = [units.get(rel) or Unit(rel, root, objdir, scans[rel])
 		              for rel in srcs if rel not in crate_members]
-		pkg_cflags, _ = propose_from_headers(every_unit, pkg, hdr_store,
+		pkg_cflags, tree_proposed = propose_from_headers(every_unit, pkg, hdr_store,
 		                                     proj, cfg)
 		incflags = base_incflags + [f for f in pkg_cflags
 		                            if f not in base_incflags]
+		their_libs = {"stdc++", "c++", *tree_proposed}
+		for t in wanted:
+			their_libs.update(t.declared_libs)
+			for spec in t.declared_pkgs:
+				got = pkg.for_module(spec.split()[0], hdr_store,
+				                     pkg.signature())
+				their_libs.update(l[2:] for l in (got[2] if got else []))
+		their_libs -= {t.name for t in targets if t.kind != "exe"}
+	defined_for = {}
+
+	def owners_of(rel):
+		"""Classes a file, or a header of the tree it reaches, defines for."""
+		if rel not in defined_for:
+			defined_for[rel] = set(scans[rel].get("owners") or [])
+			for hdr in proj.reachable_headers([rel]):
+				defined_for[rel].update((proj.scans.get(hdr) or {})
+				                    .get("owners") or [])
+		return defined_for[rel]
 
 	# Wherever the packages resolved so far said their libraries live. section 5
 	# recovers -L from where a library was actually found rather than from
@@ -20980,14 +21088,28 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		mine = set(pool) - set(theirs) - set(theirs_tests)
 		rest = [Unit(rel, root, objdir, scans[rel])
 		        for rel in pool if rel in mine]
-		extra = [(u, _names) for u, _names in widen_candidates(fresh, rest)
+		theirs_syms = (library_members(cfg, fresh, their_libs, cache, jobs,
+		                               target_ident)
+		               if their_libs else set())
+
+		def offered(candidates):
+			"""The units worth compiling for what is still unresolved."""
+			return widen_past_libraries(fresh, theirs_syms, candidates,
+			                            owners_of)
+
+		if theirs_syms:
+			vinfo(f"widening: {len(theirs_syms)} of {len(fresh)} "
+			      f"unresolved symbol(s) are members a library these "
+			      f"sources include exports, so only a file defining one "
+			      f"itself is tried for them")
+		extra = [(u, _names) for u, _names in offered(rest)
 		         if not guess_already_failed(u.rel, _names)]
 		# Said only where it changed the answer, which is this section's
 		# own rule for the generated-file case below.
 		if theirs_tests:
-			_would = [u for u, _n in widen_candidates(
-			    fresh, [Unit(rel, root, objdir, scans[rel])
-			            for rel in theirs_tests])]
+			_would = [u for u, _n in offered(
+			    [Unit(rel, root, objdir, scans[rel])
+			     for rel in theirs_tests])]
 			if _would:
 				_owners = sorted({vendor_of(u.rel, vendored)
 				                  for u in _would})
@@ -21013,8 +21135,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# generated code that nothing was going to propose anyway does not
 		# need a line about it.
 		would = [u for u, _names in
-		         widen_candidates(fresh, [Unit(rel, root, objdir, scans[rel])
-		                                  for rel in theirs])]
+		         offered([Unit(rel, root, objdir, scans[rel])
+		                  for rel in theirs])]
 		if would:
 			tools = " and ".join(sorted({scans[u.rel]["genby"]
 			                             for u in would}))

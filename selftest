@@ -42588,6 +42588,84 @@ def a_file_called_dot_a_that_is_no_archive_is_passed_over(t):
 
 
 @case
+def widening_leaves_a_librarys_members_to_the_library(t):
+	"""Section 426, settled by the holder on 2026-12-17. In a Qt program
+	most of what is unresolved is Qt's, under names like paintEvent that
+	every class made from Qt's defines for itself, so a third of what
+	hydra compiled were files tried for those names and linked by nothing.
+
+	What must not change is that the tree beats the library: qtty replaces
+	QDrag::exec() from a header for a program to include. A replacement
+	skipped would link with the library's and say nothing, so both
+	spellings are here, and what the program returns tells which it got."""
+	if not shutil.which("pkg-config"):
+		raise Skip("pkg-config not installed")
+	kit = tempfile.mkdtemp(prefix="fmake-kit-")
+	try:
+		for name, text in (
+		        ("kit.hpp", "#pragma once\nstruct Kit { virtual ~Kit();\n"
+		         "virtual int paint(); int run(); int drag(); int late(); };\n"),
+		        ("kit.cpp", '#include "kit.hpp"\nKit::~Kit() {}\n'
+		         "int Kit::paint() { return 1; }\n"
+		         "int Kit::run() { return 1; }\n"
+		         "int Kit::drag() { return 1; }\n"
+		         "int Kit::late() { return 1; }\n"),
+		        ("kit.pc", f"Name: kit\nDescription: k\nVersion: 1\n"
+		         f"Cflags: -I{kit}/inc\nLibs: -L{kit} -lkit\n")):
+			where = os.path.join(kit, "inc") if name == "kit.hpp" else kit
+			os.makedirs(where, exist_ok=True)
+			with open(os.path.join(where, name), "w") as fh:
+				fh.write(text)
+		subprocess.run(["g++", "-shared", "-fPIC", f"-I{kit}/inc", "-o",
+		                f"{kit}/libkit.so", f"{kit}/kit.cpp"], check=True)
+		env = {"PKG_CONFIG_PATH": kit, "LD_LIBRARY_PATH": kit}
+		t.write("main.cpp", "#include <kit.hpp>\n"
+		        "struct Own { int count(); };\n"
+		        "int main(){ Kit k; Own o;\n"
+		        "return k.paint() + 10 * k.run() + 2 * k.drag()\n"
+		        "       + 100 * o.count(); }\n")
+		t.write("own.cpp", "struct Own { int count(); };\n"
+		        "int far_off();\n"
+		        "int Own::count() { return far_off(); }\n")
+		# A second pass, after one that met a separate checkout's test.
+		t.write("far.cpp", "#include <kit.hpp>\n"
+		        "int far_off() { Kit k; return k.late(); }\n")
+		t.write("vend/.git", "gitdir: nowhere\n")
+		t.write("vend/test/test_count.cpp", "int count() { return 0; }\n"
+		        "int main() { return count(); }\n")
+		t.write("other.cpp", "#include <kit.hpp>\n"
+		        "struct Mine : Kit { int paint() override { return 5; }\n"
+		        "int run() { return 5; } int late() { return 5; } };\n"
+		        "int other() { Mine m; return m.paint(); }\n")
+
+		def built():
+			r = t.fmake("-o", "out", env=env)
+			check(r.returncode == 0, f"not built: {r.stdout}{r.stderr}")
+			p = t.run("out/" + os.path.basename(t.dir), env=env)
+			return compiled(r), p.returncode
+
+		files, got = built()
+		check(got == 113, f"linked something else: {got}")
+		check("other.cpp" not in files and "own.cpp" in files,
+		      f"tried for the library's own members: {files}")
+
+		t.write("swap.cpp", "#include <kit.hpp>\n"
+		        "int Kit::run() { return 3; }\n")
+		files, got = built()
+		check(got == 133, f"a source replacing Kit::run() lost: {got}")
+		os.unlink(os.path.join(t.dir, "swap.cpp"))
+		t.write("swap.hpp", "#include <kit.hpp>\n"
+		        "int Kit::drag() { return 4; }\n")
+		t.write("uses.cpp", '#include "swap.hpp"\n'
+		        "static int drag() { return 0; }\n"
+		        "int unused_drag() { return drag(); }\n")
+		files, got = built()
+		check(got == 119, f"a header replacing Kit::drag() lost: {got}")
+	finally:
+		shutil.rmtree(kit)
+
+
+@case
 def a_submodule_inside_an_excluded_directory_is_not_fetched(t):
 	"""Section 663. beerssh excludes `fuzznet' -- it builds none of it --
 	and fmake still fetched fuzznet's five submodules, and `fmake -n'
