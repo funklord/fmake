@@ -85,6 +85,11 @@ FMAKE_TIMEOUT = 300
 # The cases ask what fmake runs and says, which must not depend on whether
 # the machine has icecream. The ones about it bring a stand-in.
 os.environ["ICECC"] = "disable"
+# And what fmake caches for the user goes with the suite's own scratch: two
+# directories were left in ~/.cache/fmake/run by every run, 434 of them by
+# 2026-12-17.
+_CACHE = tempfile.TemporaryDirectory(prefix="fmake-selftest-cache-")
+os.environ["XDG_CACHE_HOME"] = _CACHE.name
 JOBS = os.cpu_count() or 4
 
 
@@ -36114,12 +36119,15 @@ def a_symbol_the_linker_provides_is_not_a_missing_library(t):
 	u = Tree("coff-linker-symbol")
 	try:
 		_pe_or_skip(u)
-		u.write("main.c", "int main(void){ return 0; }\n")
+		# Not `__main' itself: where a mingw runtime is installed libgcc
+		# has it, and what that needs is followed (section 690).
+		u.write("main.c", "extern int nowhere(void);\n"
+		        "int main(void){ return nowhere(); }\n")
 		u.write("fmake.toml", WIN_CONF)
 		r = u.fmake()
 		out = r.stdout + r.stderr
 		check(r.returncode != 0,
-		      f"__main is not provided here, so this cannot succeed: {out}")
+		      f"nowhere() is undefined, so this cannot succeed: {out}")
 		check(want in out,
 		      f"and the link-failure path has to say it too -- it is the "
 		      f"path the COFF reproduction takes: {out}")
@@ -38483,7 +38491,10 @@ def an_archive_is_read_from_its_index(t):
 	with open(log) as fh:
 		calls = fh.read()
 	check("libnoidx.a" in calls, f"an archive with no index goes to nm: {calls}")
-	check("libidx.a" not in calls, f"an indexed archive needs no nm: {calls}")
+	# To find who exports what, that is. The one chosen is read once, for
+	# what it needs in turn.
+	check(not re.search(r"--defined-only.*libidx\.a", calls),
+	      f"an indexed archive needs no nm: {calls}")
 
 	t.write("main.c", "int hidden_fn(void);\n"
 	        "int main(void){ return hidden_fn(); }\n")
@@ -42689,6 +42700,63 @@ def widening_leaves_a_librarys_members_to_the_library(t):
 		check(got == 119, f"a header replacing Kit::drag() lost: {got}")
 	finally:
 		shutil.rmtree(kit)
+
+
+@case
+def what_a_static_library_needs_is_linked_too(t):
+	"""Section 690. A shared library names the ones it needs, and an
+	archive does not: fmake linked the one the program calls and the link
+	failed over what that one calls. Everything here is in archives in a
+	directory the configuration names: a chain, a cycle, a call back into
+	the program, libm, and C++ under a C program.
+
+	`lone.o' is the control: a member nothing pulls in calls a function no
+	library has, and one that would add a library nothing needs."""
+	lib = os.path.join(t.dir, "..", os.path.basename(t.dir) + ".lib")
+	os.makedirs(lib)
+	try:
+		for name, text in (
+		        ("chain.c", "int mid(void); int back(void);\n"
+		         "int top(void){ return mid(); }\n"
+		         "int round_trip(void){ return back(); }\n"),
+		        ("lone.c", "int nowhere(void); int extra(void);\n"
+		         "int lone(void){ return nowhere() + extra(); }\n"),
+		        ("mid.c", "#include <math.h>\n"
+		         "int round_trip(void);\n"
+		         "int mid(void){ volatile double d = 2;\n"
+		         "return (int)pow(d, 3) + round_trip(); }\n"),
+		        ("extra.c", "int extra(void){ return 1; }\n"),
+		        ("text.cpp", "#include <string>\n"
+		         'extern "C" int text(){ std::string s("ab");\n'
+		         "s += std::to_string(s.size()); return (int)s.size(); }\n")):
+			with open(os.path.join(lib, name), "w") as fh:
+				fh.write(text)
+			subprocess.run(["g++" if name.endswith("pp") else "gcc", "-c",
+			                name, "-o", name + ".o"], cwd=lib, check=True)
+		for arc, members in (("zqtop", ["chain.c.o", "lone.c.o"]),
+		                     ("zqmid", ["mid.c.o"]), ("zqtxt", ["text.cpp.o"]),
+		                     ("zqextra", ["extra.c.o"])):
+			subprocess.run(["ar", "rcs", f"lib{arc}.a", *members], cwd=lib,
+			               check=True)
+		t.write("fmake.toml", f"[toolchain]\nlib-dirs = [{lib!r}]\n")
+		t.write("main.c", "int top(void); int text(void);\n"
+		        "int back(void){ return 1; }\n"
+		        "int main(void){ return top() + 10 * text(); }\n")
+		r = t.fmake("-o", "out")
+		check(r.returncode == 0, f"did not link: {r.stdout}{r.stderr}")
+		got = t.run("out/" + os.path.basename(t.dir)).returncode
+		check(got == 39, f"linked something else: {got}")
+		out = t.fmake("--explain").stdout
+		check("needed by -lzqtop" in out and not links(out, "-lzqextra"),
+		      f"not said, or a member nobody pulls was followed: {out}")
+		r = t.fmake("-o", "out")
+		check("up to date" in r.stdout, f"does not settle: {r.stdout}")
+		if shutil.which("make"):
+			t.write("Makefile", t.fmake("--eject", "make").stdout)
+			m = _run_in(t.dir, "make")
+			check(m.returncode == 0, f"the ejected build: {m.stderr}")
+	finally:
+		shutil.rmtree(lib)
 
 
 @case

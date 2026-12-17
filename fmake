@@ -15395,8 +15395,121 @@ def windows_static_runtime(cfg, libs, paths):
 	return True
 
 
+def archive_needs(cfg, path, wanted):
+	"""What a static library leaves undefined once it has given `wanted'.
+
+    A shared library names the ones it needs and the linker follows them.
+    An archive is a bag of objects: the linker takes the members that
+    define something it is looking for, and what those call is looked for
+    in turn. So the same walk is done here, member by member, and a member
+    nothing asks for asks for nothing either (section 690).
+    """
+	try:
+		with open(path, "rb") as fh:
+			if fh.read(8) != b"!<arch>\n" or path.endswith(".dll.a"):
+				return set()
+		r = subprocess.run([cfg.nm, "--format=posix", path],
+		                   capture_output=True, text=True, errors="replace")
+	except OSError:
+		return set()
+	members, gives = [], {}
+	for line in r.stdout.splitlines():
+		m = RE_NM_POSIX.match(line)
+		if not m:
+			if line.endswith(":"):
+				members.append(set())
+			continue
+		if not members:
+			members.append(set())
+		name, typ = m.group("name"), m.group("type")
+		if typ == NM_UNDEF:
+			members[-1].add(name)
+		elif typ.isupper() or typ == "u":
+			gives.setdefault(name, len(members) - 1)
+	queue, taken, missing = list(wanted), set(), set()
+	while queue:
+		name = queue.pop()
+		at = gives.get(name)
+		if at is None:
+			missing.add(name)
+		elif at not in taken:
+			taken.add(at)
+			queue += members[at]
+	return missing - set(wanted)
+
+
+def archive_providers(cfg, symbols, cache, jobs, want_ident=None):
+	"""`scan_providers' for what archives need, remembered by the symbol.
+
+    Each program asks for a few of its own, round after round, and that
+    store keeps the last eight questions whole: a tree of many programs
+    would push out the one answer every build reads.
+    """
+	store = cache.data.setdefault("archive_providers", {})
+	sig = libdir_signature(cfg) + "#" + str(want_ident)
+	if store.get("sig") != sig:
+		store.clear()
+		store.update(sig=sig, symbols={}, paths={})
+	new = {s for s in symbols if s not in store["symbols"]}
+	if new:
+		found, libs = find_providers(cfg, new, jobs, want_ident)
+		for s in new:
+			store["symbols"][s] = found.get(s, [])
+			for lib in found.get(s, []):
+				store["paths"][lib] = libs[lib]
+	return {s: store["symbols"][s] for s in symbols}, store["paths"]
+
+
+def follow_archives(cfg, cl, chosen, why, paths, proposed, owned, lookup):
+	"""The libraries that the chosen static ones need, added to `chosen'.
+
+    Returns {library: the archives it was added for}. After them, where ld looks when it has read the archive. What the
+    program itself defines is not looked for: a library that calls back
+    into its user leaves that undefined on purpose. Nor is a symbol no
+    library has reported here, since it is the archive's and not the
+    tree's; ld names it if the link wants it.
+    """
+	here = set()
+	for u in cl.link:
+		here |= (u.strong or set()) | (u.weak or set())
+	asked = {lib: set(why.get(lib, ())) for lib in chosen}
+	seen = set().union(*asked.values()) | here
+	needed_by = {}
+	moved = True
+	while moved:
+		moved = False
+		needs = set()
+		for lib in chosen:
+			if paths.get(lib, "").endswith(".a"):
+				for s in archive_needs(cfg, paths[lib], asked[lib]) - seen:
+					needs.add(s)
+					needed_by.setdefault(s, lib)
+		if not needs:
+			break
+		seen |= needs
+		providers, more = lookup(needs)
+		# One already on the line answers before any other is added, and is
+		# read again for what that takes from it.
+		for lib in chosen:
+			mine = {s for s in needs if lib in providers.get(s, ())}
+			if mine:
+				asked[lib] |= mine
+				needs -= mine
+				moved = True
+		added, reasons, _implicit, _left = choose_libs(
+		    providers, sorted(needs), set(proposed), owned)
+		for lib in added:
+			chosen.append(lib)
+			asked[lib] = set(reasons[lib])
+			why[lib] = reasons[lib]
+			paths.setdefault(lib, more.get(lib, ""))
+			moved = True
+	return {lib: sorted({needed_by[s] for s in why[lib] if s in needed_by})
+	        for lib in chosen}
+
+
 def resolve_libraries(t, cl, cfg, pkg, hdr_store, providers, paths,
-                      want_ident=None, proj=None):
+                      want_ident=None, proj=None, lookup=None):
 	"""Turn one target's external symbols into link flags."""
 	# Proposals are recomputed from this target's own link set, so the
 	# provenance names a file that is actually in this program. Everything
@@ -15420,6 +15533,10 @@ def resolve_libraries(t, cl, cfg, pkg, hdr_store, providers, paths,
 	owned = IMPLICIT_LIBS | cfg.driver_libs()
 	chosen, why, implicit, unresolved = choose_libs(
 	    providers, want, set(proposed), owned)
+	needed_by = {}
+	if lookup is not None:
+		paths = dict(paths)
+		needed_by = follow_archives(cfg, cl, chosen, why, paths, proposed, owned, lookup)
 	ident = want_ident
 
 	# A library outside the linker's own search path needs -L, whether it
@@ -15444,6 +15561,8 @@ def resolve_libraries(t, cl, cfg, pkg, hdr_store, providers, paths,
 	    "chosen": chosen, "why": why, "alts": alts, "ldirs": ldirs,
 	    "implicit": sorted(implicit), "unresolved": unresolved,
 	    "ident": ident,
+	    # {library: the static ones that need it}, where that is why.
+	    "needed_by": {k: v for k, v in needed_by.items() if v},
 	    # Which of them are archives. The scan already knows -- it read the
 	    # file to get its symbols -- and it is the one fact the link line
 	    # needs that a `-l' flag cannot carry.
@@ -17010,6 +17129,10 @@ def explain(t, cl, cfg, incflags, outdir, all_units, root, other_roots=(),
 			print(f"    -l{lib:<{W-6}}{DIM(shown)}")
 			if tag:
 				print(f"    {_col('', W-4)}{DIM(tag)}")
+			needs = ["-l" + n for n in res.get("needed_by", {}).get(lib, [])]
+			if needs:
+				print(f"    {_col('', W-4)}"
+				      f"{DIM('needed by ' + ', '.join(needs))}")
 			for alt in res["alts"].get(lib, [])[:3]:
 				print(f"    {_col('', W-4)}{DIM('could also come from -l' + alt)}")
 		for lib, (module, where, header) in sorted(res["unused"].items()):
@@ -21723,7 +21846,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		for t in wanted:
 			resolutions[t] = resolve_libraries(t, closures[t], cfg, pkg,
 			                                   hdr_store, providers, paths,
-			                                   target_ident, proj)
+			                                   target_ident, proj,
+			                                   lambda syms: archive_providers(
+			                                       cfg, syms, cache, jobs,
+			                                       target_ident))
 
 		# A file the closure took in libc's place. Section 3 takes the
 		# tree over the library, which is right for a project's own

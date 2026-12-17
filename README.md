@@ -1721,11 +1721,10 @@ This is the one place fmake reasons from what the source appears to say
 rather than from what the compiler produced, and it is the only pitfall in
 this list that can reach a user.
 
-**Static archive link order, for installed libraries.** Resolved `-l` flags
-are emitted in cover order, which is fine for shared libraries and wrong for
-a cycle between two installed static ones. Pass
-`-Wl,--start-group ... -Wl,--end-group` yourself. Archives *in the tree* are
-handled — see below.
+**What a static library named by hand needs.** A static library fmake
+chooses is followed: what its members call is looked up in turn, and the
+libraries that have it are linked after it, as `--explain` says. One named
+with `@libs` or `--ldflags` is linked as it is, so name what it needs too.
 
 **⚠ `--cflags` replaces the defaults, it does not add to them.**
 `--cflags -O0` builds with `-O0` alone — no `-Os`, and no `-Og -g` even

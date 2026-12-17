@@ -739,6 +739,7 @@ that had been green about nothing for five commits ·
 [687. A file called .a that is no archive](#687-a-file-called-a-that-is-no-archive)
 [688. An excused failure is remembered](#688-an-excused-failure-is-remembered)
 [689. The installed fmake is started compiled](#689-the-installed-fmake-is-started-compiled)
+[690. What a static library needs](#690-what-a-static-library-needs)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51623,3 +51624,38 @@ written, nothing is kept and fmake runs as it did.
 Case `the_packaged_script_has_an_absolute_interpreter` checks what is
 kept, that a changed script is not run from an old one, and the cache
 that cannot be written.
+
+## 690. What a static library needs
+
+Found by checking a README limit, that a cycle between two installed
+static libraries needs `--start-group` by hand. The group had been there
+for a while. What failed was simpler: a program calls `top()` in
+`libtop.a`, which calls `mid()` in `libmid.a`, and fmake linked `-ltop`
+alone. A shared library names the ones it needs and the linker follows
+them; an archive is a bag of objects and names nothing. `pkg-config
+--static` knows, where there is a `.pc` file and it says so.
+
+The symbols know too, which is the premise. `archive_needs` reads the
+archive's members with `nm`, takes the ones that define what the program
+asks for, then the ones that define what those call, and what is left over
+is looked up in the libraries like the program's own symbols. Repeated
+until nothing new is asked for, since the next library may be an archive
+too, and one already on the line is read again when another calls back
+into it.
+
+- **Member by member**, as the linker does it. A member nothing pulls in
+  may call a library nobody has, and asks for nothing here either.
+- **What the program defines is not looked for**: a library that calls
+  back into its user leaves that undefined on purpose.
+- **What no library has is not reported** as missing, since it is the
+  archive's and may be something the linker supplies. ld says so if not.
+- A C program using an archive of C++ gets `-lstdc++` by the same walk.
+
+The answers are remembered by the symbol rather than with
+`scan_providers`, which keeps eight questions whole: a tree of many
+programs would push its own out. A library named by hand is linked as it
+is. `--explain` says *needed by -ltop* under what was added.
+
+Case `what_a_static_library_needs_is_linked_too`. The same pass gave the
+suite a cache of its own, as it had been leaving two directories in the
+user's for every run.
