@@ -11691,13 +11691,44 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 # normal rather than ambiguous.
 # ---------------------------------------------------------------------------
 
+# How an archive begins: ar's own, GNU's thin one, AIX's, and Apple's
+# universal file, which holds one archive for each architecture.
+ARCHIVE_MAGIC = (b"!<arch>\n", b"!<thin>\n", b"<bigaf>\n",
+                 b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+
+
 def find_archives(root):
-	"""Prebuilt .a files shipped in the tree, as relative paths."""
+	"""Prebuilt .a files shipped in the tree, as relative paths.
+
+    By what the file is and not by its name alone: `.a' is also what
+    ACME and Merlin call 6502 assembly. AppleWin's `bootsector.a' is one,
+    and handed to nm it stopped the build of a tree that vendors AppleWin
+    (section 687).
+    """
 	out = []
 	for dirpath, _dirnames, filenames in _walk(root):
 		for f in filenames:
-			if f.endswith(".a"):
-				out.append(os.path.relpath(os.path.join(dirpath, f), root))
+			if not f.endswith(".a"):
+				continue
+			path = os.path.join(dirpath, f)
+			rel = os.path.relpath(path, root)
+			try:
+				with open(path, "rb") as fh:
+					head = fh.read(48)
+			except OSError:
+				# nm says what is wrong with one that cannot be read.
+				out.append(rel)
+				continue
+			if head.startswith(ARCHIVE_MAGIC):
+				out.append(rel)
+			elif head.startswith(b"version https://git-lfs"):
+				# This one was meant to be a library, so its absence is
+				# likely to be why something does not link.
+				info(f"{rel} is a git-lfs pointer and not the library it "
+				     f"stands for: `git lfs pull' fetches it")
+			else:
+				vinfo(f"{rel} is named as an archive and is not one; "
+				      f"not looked in")
 	return sorted(out)
 
 

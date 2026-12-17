@@ -736,6 +736,7 @@ that had been green about nothing for five commits ·
 [684. A source its own header switched off](#684-a-source-its-own-header-switched-off)
 [685. A new fmake keeps the objects](#685-a-new-fmake-keeps-the-objects)
 [686. Half of a build with nothing to do](#686-half-of-a-build-with-nothing-to-do)
+[687. A file called .a that is no archive](#687-a-file-called-a-that-is-no-archive)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51506,3 +51507,21 @@ now.
 
 What is left is spread thin: the next largest is the include walk each
 unit gets of its own (section 655), about a seventh.
+
+## 687. A file called .a that is no archive
+
+Found by the 2026-12-17 sibling sweep: hull could not be built at all.
+It vendors AppleWin, whose `firmware/BootSector/bootsector.a` is 6502
+assembly for ACME, and `.a` is ACME's extension as much as ar's. fmake
+took every `.a` in the tree for a library, nm could not read this one,
+and the build stopped with advice to name another nm.
+
+`find_archives` reads how the file begins: ar's magic, GNU's thin
+archive, AIX's, or Apple's universal file. Anything else is passed over,
+said under `-v`. A git-lfs pointer is passed over too but always said,
+because the library it stands for was meant to be there and is the
+likely reason if something does not link. A file that cannot be opened
+goes on to nm, which says why.
+
+Case `a_file_called_dot_a_that_is_no_archive_is_passed_over`, whose
+control is an ordinary and a thin archive that the program needs.

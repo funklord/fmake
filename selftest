@@ -40284,7 +40284,9 @@ def a_symlink_does_not_switch_off_the_gitignore_rule(t):
 	t.write("main.c", "int main(void){ return 0; }\n")
 	t.write(".gitignore", "rootfs/\n")
 	os.makedirs(os.path.join(t.dir, "rootfs", "usr", "lib"), exist_ok=True)
-	open(os.path.join(t.dir, "rootfs", "usr", "lib", "libx.a"), "w").close()
+	with open(os.path.join(t.dir, "rootfs", "usr", "lib", "libx.a"),
+	          "w") as fh:
+		fh.write("!<arch>\n")
 	check(subprocess.run(["git", "init", "-q", t.dir],
 	                     capture_output=True).returncode == 0,
 	      "could not make a repository")
@@ -42537,6 +42539,39 @@ def a_source_its_own_header_switched_off_is_not_a_failure(t):
 	        "static inline int eq(void) { return 0; }\n#endif\n")
 	r = t.fmake("-o", "out")
 	check(r.returncode != 0, f"an include guard is no option: {r.stdout}")
+
+
+@case
+def a_file_called_dot_a_that_is_no_archive_is_passed_over(t):
+	"""Section 687. `.a' is also 6502 assembly for ACME, and AppleWin
+	ships one: nm could not read it, and hull, which vendors AppleWin,
+	could not be built at all. A git-lfs pointer is the same shape with
+	another cause, and is named, since what it stands for is missing.
+
+	The control is a real archive beside them, and a thin one, which are
+	still looked in: main.c calls into both."""
+	t.write("main.c", "int f(void);\nint g(void);\n"
+	        "int main(void){ return f() + g(); }\n")
+	for name, flags in (("f", "rc"), ("g", "rcT")):
+		src = os.path.join(t.dir, name + "_lib.c")
+		with open(src, "w") as fh:
+			fh.write(f"int {name}(void){{ return 2; }}\n")
+		obj = os.path.join(t.dir, name + "_member.bin")
+		subprocess.run(["cc", "-c", src, "-o", obj], check=True)
+		subprocess.run(["ar", flags, f"lib{name}.a", os.path.basename(obj)],
+		               cwd=t.dir, check=True)
+		os.unlink(src)
+	t.write("boot.a", ";ACME 0.97\n!cpu 6502\n")
+	t.write("big.a", "version https://git-lfs.github.com/spec/v1\n")
+	r = t.fmake("-o", "out", "-v")
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"a .a that is assembly stopped the build: {out}")
+	check(t.run("out/" + os.path.basename(t.dir)).returncode == 4,
+	      f"the real archives were not linked: {out}")
+	check("boot.a is named as an archive and is not one" in out,
+	      f"passed over without a word under -v: {out}")
+	check("big.a is a git-lfs pointer" in t.fmake("-o", "out").stdout,
+	      "a git-lfs pointer was not named")
 
 
 @case
