@@ -182,7 +182,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-017"
+VERSION     = "1.01-018"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -7351,6 +7351,8 @@ class Project:
 			    os.path.basename(os.path.splitext(s_)[0]), []).append(s_)
 		self.incdirs = set()
 		self._modexp = None
+		# What `resolve_header' has answered, and what it noted on the way.
+		self._resolved, self._noted = {}, None
 
 	def incdir_for(self, resolved, inc_name):
 		return include_root_for(resolved, inc_name)
@@ -7370,9 +7372,31 @@ class Project:
         """
 		self.incdirs.add(d)
 		self.incdir_why.setdefault(d, (inc_name, from_rel))
+		self._noted = (d, inc_name, from_rel)
 
 	def resolve_header(self, inc_name, from_rel, kind='"'):
 		"""Resolve an include to a tree-relative header path, or None.
+
+        Answered once for each include of each file. Every source's
+        headers are walked from that source, several times over, and the
+        walks meet in the same headers: hydra asks 35,000 times in a build
+        with nothing to do. Nothing the answer rests on changes while a
+        `Project' lives. What it notes is noted again, since a caller may
+        have swapped the set it goes into (`widened_incdirs').
+        """
+		key = (from_rel, inc_name, kind)
+		if key not in self._resolved:
+			self._noted = None
+			hit = self._find_header(inc_name, from_rel, kind)
+			self._resolved[key] = (hit, self._noted)
+			return hit
+		hit, noted = self._resolved[key]
+		if noted:
+			self._note_incdir(*noted)
+		return hit
+
+	def _find_header(self, inc_name, from_rel, kind):
+		"""`resolve_header', asked the first time.
 
         `kind' is the include's bracket, and it decides whether a header
         found beside its includer costs a -I. A quote include is searched

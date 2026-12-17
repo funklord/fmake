@@ -51555,8 +51555,13 @@ now.
 | processor time | 10.5 s | 5.9 s |
 | elapsed, at load 60 | 20 and 24 s | 6.4 and 5.8 s |
 
-What is left is spread thin: the next largest is the include walk each
-unit gets of its own (section 655), about a seventh.
+The next largest was the include walk each unit gets of its own (section
+655), and then the ones section 426's rule asks for: 35,161 includes
+resolved, for a few thousand different ones. `resolve_header` answers
+once for each include of each file now, and notes again what it noted:
+5.4 s to 4.3 s, of which the installed fmake saves another half second
+(section 689). The output and all of `--explain` are the same. What is
+left is spread thin.
 
 ## 687. A file called .a that is no archive
 
