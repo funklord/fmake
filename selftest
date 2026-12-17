@@ -48,6 +48,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import tarfile
 import sys
@@ -81,6 +82,9 @@ _TREES = set()
 # whole case measured 77s with the pool saturated. It exists so that a
 # hang fails the case instead of stopping the suite.
 FMAKE_TIMEOUT = 300
+# The cases ask what fmake runs and says, which must not depend on whether
+# the machine has icecream. The ones about it bring a stand-in.
+os.environ["ICECC"] = "disable"
 JOBS = os.cpu_count() or 4
 
 
@@ -23893,6 +23897,170 @@ def a_named_library_the_linker_cannot_find_is_named(t):
 	check(r.returncode == 0, f"a library in a -L directory links: {out}")
 	check("is on the linker's path" not in out,
 	      f"a library that is there was accused: {out}")
+
+
+
+def _stand_in_icecream(t):
+	"""An `icecc' that writes down what it was asked and compiles here, and
+	a socket that answers as the daemon's does. Returns the environment,
+	the log's path, and the socket, which answers while it is held.
+
+	It says something about itself on stderr, as icecc does when a machine
+	goes away, and names a depfile's target as icecc does for a compile
+	that went to one."""
+	log = os.path.join(t.dir, "..", os.path.basename(t.dir) + ".ice")
+	os.makedirs(log)
+	tool = os.path.join(log, "icecc")
+	with open(tool, "w") as fh:
+		fh.write("#!/bin/sh\n"
+		         f"echo \"$*\" >> '{log}/log'\n"
+		         "echo 'ICECC[1] 00:00:00: a machine went away' >&2\n"
+		         "dep='' named='' out=''\n"
+		         "for a in \"$@\"; do case $a in -MMD) dep=1;; "
+		         "-MQ) named=1;; *.o) out=$a;; esac; done\n"
+		         "\"$@\" || exit\n"
+		         "[ -z \"$dep\" ] || [ -n \"$named\" ] ||\n"
+		         "\tsed -i \"s|^$out:|${out##*/}:|\" \"${out%.o}.d\"\n")
+	os.chmod(tool, 0o755)
+	sock = socket.socket(socket.AF_UNIX)
+	# Bound by a relative name: a socket's path holds 108 bytes.
+	where = os.path.join(tempfile.gettempdir(), f"ice.{os.getpid()}."
+	                     f"{threading.get_ident()}")
+	sock.bind(where)
+	sock.listen(64)
+	env = {"ICECC": "", "ICECC_TEST_SOCKET": where, "CC": "gcc",
+	       "CXX": "g++", "XDG_CACHE_HOME": os.path.join(log, "cache"),
+	       "PATH": log + os.pathsep + os.environ["PATH"]}
+	return env, log, sock
+
+
+def _end_icecream(env, log, sock):
+	sock.close()
+	os.unlink(env["ICECC_TEST_SOCKET"])
+	shutil.rmtree(log)
+
+
+def _asked(log):
+	"""The compiles the stand-in was handed since last asked."""
+	try:
+		with open(os.path.join(log, "log")) as fh:
+			lines = fh.read().splitlines()
+		os.unlink(os.path.join(log, "log"))
+	except FileNotFoundError:
+		return []
+	return lines
+
+
+@case
+def compiles_go_through_icecream_where_its_daemon_answers(t):
+	"""Section 683. Every C and C++ compile is handed to icecc, the link is
+	not, and neither is anything fmake prints. Four things keep a build on
+	this machine: icecream's own switch, a daemon that does not answer, a
+	$SOURCE_DATE_EPOCH, and a compiler that is a script."""
+	for tool in ("gcc", "g++"):
+		if os.path.realpath(shutil.which(tool) or "").endswith("ccache"):
+			raise Skip(f"{tool} is ccache here")
+	t.write("main.c", "int f(void);\nint g(void);\n"
+	        "int main(void){ return f() + g(); }\n")
+	t.write("f.c", "int f(void){ return 0; }\n")
+	t.write("g.cpp", "extern \"C\" int g(void){ return 0; }\n")
+	env, log, sock = _stand_in_icecream(t)
+	try:
+		r = t.fmake("-n", env=env)
+		check(not _asked(log) and "icecc" not in r.stdout,
+		      f"a dry run should not mention it: {r.stdout}")
+		r = t.fmake(env=env)
+		out = r.stdout + r.stderr
+		check(r.returncode == 0, f"the shared build failed: {out}")
+		asked = _asked(log)
+		check(len(asked) == 3 and all(" -c " in a for a in asked),
+		      f"three compiles and no link should be shared: {asked}")
+		check("compiling through icecream" in out, f"not said: {out}")
+		check("went away" not in out, f"icecream's own log shown: {out}")
+		check(not compiled(t.fmake(env={**env, "ICECC": "no"})),
+		      "an object is the same wherever it was compiled")
+
+		for what, extra in (("ICECC=no", {"ICECC": "no"}),
+		                    ("SOURCE_DATE_EPOCH", {"SOURCE_DATE_EPOCH": "1"}),
+		                    ("no daemon", {"ICECC_TEST_SOCKET": "/nowhere"})):
+			r = t.fmake("-B", env={**env, **extra})
+			check(r.returncode == 0 and not _asked(log),
+			      f"{what} should keep the build here: {r.stdout}")
+		shim = os.path.join(log, "gcc")
+		with open(shim, "w") as fh:
+			fh.write(f"#!/bin/sh\nexec {shutil.which('gcc')} \"$@\"\n")
+		os.chmod(shim, 0o755)
+		r = t.fmake("-B", env=env)
+		check(r.returncode == 0, f"a script for a compiler: {r.stderr}")
+		asked = _asked(log)
+		check(len(asked) == 1 and "g.cpp" in asked[0],
+		      f"only the compiler that is a program is sent: {asked}")
+	finally:
+		_end_icecream(env, log, sock)
+
+
+@case
+def share_runs_a_make_whose_headers_still_count(t):
+	"""Section 683. A make run by `--share' compiles through icecream, and
+	a header changed afterwards rebuilds every object: the stand-in loses
+	the depfile target's directory as icecream does, which the control
+	shows. The command's exit status is its own, and an fmake inside it
+	finds the real compiler rather than the wrapper."""
+	t.write("h.h", "struct a { int x; };\n")
+	for n in ("f", "g", "main"):
+		t.write(n + ".c", f"#include \"h.h\"\nint {n}(void)"
+		                  "{ return (int)sizeof(struct a) * 0; }\n")
+	t.write("Makefile", "OBJ := build/f.o build/g.o build/main.o\n"
+	        "prog: $(OBJ)\n\t$(CC) -o $@ $^\n"
+	        "build/%.o: %.c\n\t@mkdir -p build\n"
+	        "\t$(CC) -MMD -c $< -o $@\n"
+	        "-include $(OBJ:.o=.d)\n")
+	env, log, sock = _stand_in_icecream(t)
+	full = {**os.environ, **env}
+
+	def rebuilt(*command):
+		"""Objects made by the command after the header changed."""
+		shutil.rmtree(os.path.join(t.dir, "build"), ignore_errors=True)
+		for change in (False, True):
+			if change:
+				later = time.time() + 60
+				os.utime(os.path.join(t.dir, "h.h"), (later, later))
+			_asked(log)
+			r = subprocess.run(command, cwd=t.dir, env=full, text=True,
+			                   capture_output=True, timeout=120)
+			check(r.returncode == 0, f"{command}: {r.stderr}")
+		return r.stdout.count(" -c ")
+
+	try:
+		n = rebuilt("make", "CC=icecc gcc")
+		check(n == 0, f"the stand-in no longer loses the target: {n}")
+		r = t.fmake("--share", env=env)
+		where = r.stdout.strip()
+		check(os.path.isfile(os.path.join(where, "gcc")),
+		      f"no COMMAND should print the directory: {r.stdout!r}")
+		n = rebuilt(FMAKE, "--share", "make", "CC=gcc")
+		check(n == 3, f"a changed header rebuilt {n} of 3 objects")
+		check(len([a for a in _asked(log) if " -c " in a]) == 3,
+		      "the make's compiles were not shared")
+
+		r = t.fmake("--share", "sh", "-c", "exit 7", env=env)
+		check(r.returncode == 7, f"exit status lost: {r.returncode}")
+		_asked(log)
+		r = t.fmake("--share", FMAKE, "-B", env=env)
+		check(r.returncode == 0, f"fmake under --share: {r.stderr}")
+		asked = _asked(log)
+		check(len(asked) == 1 and "main.c" in asked[0],
+		      f"fmake under --share shares its own: {asked}")
+
+		r = t.fmake("--share", "sh", "-c", "command -v gcc",
+		            env={**env, "ICECC": "no"})
+		check(not r.stdout.startswith(where),
+		      f"with nothing to share the command runs as it is: {r.stdout}")
+		r = t.fmake("--share", env={**env, "ICECC": "no"})
+		check(r.returncode == 0 and not r.stdout,
+		      f"and there is no directory to print: {r.stdout!r}")
+	finally:
+		_end_icecream(env, log, sock)
 
 
 @case

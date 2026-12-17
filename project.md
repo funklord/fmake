@@ -732,6 +732,7 @@ that had been green about nothing for five commits ·
 [680. The project's name is the checkout's, not its directory's](#680-the-projects-name-is-the-checkouts-not-its-directorys)
 [681. A directory fmake.toml names and the tree has not made yet](#681-a-directory-fmaketoml-names-and-the-tree-has-not-made-yet)
 [682. A library the configuration names and the linker cannot find](#682-a-library-the-configuration-names-and-the-linker-cannot-find)
+[683. Compiles shared with other machines](#683-compiles-shared-with-other-machines)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51328,3 +51329,83 @@ asked accuses nothing.
 Case `a_named_library_the_linker_cannot_find_is_named`. Its control puts
 the library in a `-L` directory that the configuration names, and the
 build links with no such line. The case fails with the lookup disabled.
+
+## 683. Compiles shared with other machines
+
+Asked for by the holder on 2026-12-17, about claude-guidelines'
+`tool/farm`, which put icecream's compilers in front of a make: *why not
+build this into fmake*, and *we wanna test with Makefiles too, but they
+could call fmake for it*. Section 1 says fmake cannot make the compiler
+faster. It can have more of them running.
+
+**fmake's own builds share without being asked**, where `icecc` is
+installed and its daemon's socket answers. Installing the daemon is the
+consent: it is what says which machines may compile for this one. The
+line fmake prints names the switch that turns it off, which is
+icecream's own, `ICECC=no`. The daemon is asked first because icecc
+without one still compiles, here, one file at a time.
+
+Measured with icecream 1.4 and gcc 14, each flag compiled both ways:
+
+| | |
+|---|---|
+| object, without `-g` | the same bytes |
+| object, with `-g` | differs in `DW_AT_producer` alone: gcc lists its options, and a remote one was given `-fdirectives-only` and two `--param`s |
+| diagnostics, gcc | the same |
+| diagnostics, clang | two warnings nobody wrote, as clang expands its macros before sending. `ICECC_CLANG_REMOTE_CPP=1` gives the same text as here, and fmake sets it |
+| cross compilers | never leave this machine, so they are not handed over |
+| one file | 2.6 s away against 5.6 s here with the machine at load 50; a file of three lines 0.16 s against 0.08 s |
+
+So the object's key does not know where it was compiled, and nothing is
+compiled again because a daemon came or went. `$SOURCE_DATE_EPOCH` keeps
+a build here, for the second row.
+
+**Not handed over**: a module build, whose BMIs icecream knows nothing
+about; assembly; a compiler that is a script or a ccache link, which is
+found by following the name to the file, since icecream copies the
+compiler and would copy the script without what it runs.
+
+**`-n`, `--explain` and the compilation database do not show `icecc`.**
+They print the compile, which is what a reader pastes and what clangd
+reads.
+
+**Twice the processors, unless `-j` says otherwise.** Measured on a tree
+of 91 C++ files, on 24 processors with other sessions' work at load 60,
+three interleaved rounds in seconds:
+
+| | 1 | 2 | 3 |
+|---|---|---|---|
+| `ICECC=no`, 24 at once | 85 | 76 | 109 |
+| shared, 24 | 69 | 62 | 70 |
+| shared, 36 | 50 | 43 | 53 |
+| shared, 48 | 41 | 40 | 44 |
+| shared, 72 | 44 | 38 | 44 |
+
+More than twice buys nothing, and twice is icecream's own advice. Its
+daemon bounds how many of them run here, so the rest are away or waiting.
+
+**`--share COMMAND` is for a build that is not fmake's.** It writes one
+wrapper and a link to it for each native compiler PATH has, puts the
+directory first in PATH and becomes the command, so a make costs one
+start of fmake and not one for each compile. With no command it prints
+the directory, for a Makefile to put in PATH itself. Rejected: a wrapper
+that calls fmake, at 0.7 s for each compile under load; and a temporary
+directory, which something would have to outlive the command to remove.
+An fmake run under it takes the directory off its own PATH, or icecc
+would look for the compiler and find the wrapper.
+
+**The wrapper exists for one fault, and the ejected Makefile had it.**
+Asked for `-MD` with no target, a compile that went to another machine
+writes `x.o:` for `build/x.o:`. Make connects that with nothing, so a
+changed header rebuilds only what was compiled here, and the program
+links two layouts of one struct: hembygd, 10 of 25 objects and a crash
+at startup. fmake reads a depfile for its prerequisites and never minded.
+The ejected Makefile now names the target with `-MQ`, so it is right
+under any icecream; ninja with `deps = gcc` ignores the name.
+
+The wrapper also links with mold, as `tool/farm` did.
+
+Cases `compiles_go_through_icecream_where_its_daemon_answers` and
+`share_runs_a_make_whose_headers_still_count`, with a stand-in `icecc`
+that loses the target as the real one does, so they run where there is no
+icecream. The rest of the suite runs with `ICECC=disable`.

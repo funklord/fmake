@@ -120,6 +120,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import struct
 import threading
@@ -334,6 +335,19 @@ class Lang:
 		if _SDCC[0]:
 			return ["-MD"]
 		return ["-MD", "-MP", "-MF", dep] if phony else ["-MD", "-MF", dep]
+
+	def dep_target(self, target):
+		"""Flags that write the depfile's target down, for an ejected build.
+
+        A compiler names it after `-o' unasked, and one that icecream ran
+        on another machine drops the directory: `x.o:' for `build/x.o:',
+        which make connects with nothing, so a changed header rebuilt only
+        what had been compiled here (section 683). fmake reads a depfile
+        for its prerequisites and needs no target.
+        """
+		if self.resource or self.dep_via_as or _SDCC[0]:
+			return []
+		return ["-MQ", target]
 
 	@property
 	def rule(self):
@@ -7911,6 +7925,12 @@ class Config:
 		# machine, and its objects are foreign on purpose.
 		self.for_build_machine = getattr(args, "use_build_toolchain", False)
 		self.named_profile = bool(getattr(conf, "profile_name", None))
+		# Compiling through icecream: whether, for which compilers, and
+		# whether the reader chose the width. See `sharing'.
+		self.shares = None
+		self.shareable = {}
+		self.said_shared = False
+		self.jobs_named = bool(getattr(args, "jobs", 0))
 		self.cc      = (os.environ.get("CC") or tool.get("cc")
 		                or default_compiler("cc", "gcc", "clang"))
 		# --arch, a compiler chosen by architecture. Not for a tool built
@@ -10532,6 +10552,275 @@ def _guarded_declaration(msg, hit, root, cfg):
 	return None
 
 
+# ---------------------------------------------------------------------------
+# Compiling on other machines (section 683)
+# ---------------------------------------------------------------------------
+
+# What icecream may be handed. A prefixed cross compiler is not here: it
+# compiles those on this machine whatever it is asked.
+RE_NATIVE_CC = re.compile(r"(?:%s-)?(?:gcc|g\+\+|clang|clang\+\+)(?:-\d+)?"
+                          % r"[\w.]+(?:-[\w.]+){1,3}")
+# clang expands its macros before it sends a file, and warns about the
+# expansion as though somebody had written it. This sends the file with its
+# includes merged and its macros unexpanded. gcc ignores it.
+SHARE_ENV = {"ICECC_CLANG_REMOTE_CPP": "1"}
+
+
+def icecream_daemon():
+	"""Whether icecream is installed here and its daemon answers.
+
+    Without the daemon icecc still compiles, here and one file at a time
+    behind a lock, which is slower than not asking it. So the socket is
+    tried, in the places icecc itself looks.
+    """
+	if (os.environ.get("ICECC") in ("no", "disable")
+	        or not shutil.which("icecc") or not hasattr(socket, "AF_UNIX")):
+		return False
+	named = os.environ.get("ICECC_TEST_SOCKET")
+	for path in ([named] if named else
+	             ["/var/run/icecc/iceccd.socket",
+	              os.path.expanduser("~/.iceccd.socket")]):
+		with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+			sock.settimeout(2)
+			try:
+				sock.connect(path)
+				return True
+			except OSError:
+				continue
+	return False
+
+
+def shareable_compiler(name):
+	"""Whether icecc can send this compiler's work to another machine.
+
+    The file is asked and not the name it was called by: `cc' says nothing,
+    a ccache link is called `gcc', and so is a shell script somebody put in
+    front of one. icecream copies the compiler to the other machine, where
+    a script would arrive without whatever it runs.
+    """
+	found = shutil.which(name)
+	if not found:
+		return False
+	real = os.path.realpath(found)
+	base = os.path.basename(real)
+	if not RE_NATIVE_CC.fullmatch(base):
+		return False
+	# `aarch64-linux-gnu-gcc-14' and `x86_64-linux-gnu-gcc-14' are one
+	# shape, and what is in front tells them apart.
+	if not re.match(r"gcc|g\+\+|clang", base) and (
+	        "-linux" not in base or canon_platform(
+	            "arch", base.split("-", 1)[0]) != host_arch()):
+		return False
+	try:
+		with open(real, "rb") as fh:
+			return fh.read(2) != b"#!"
+	except OSError:
+		return False
+
+
+def shared_jobs():
+	"""How many compiles to have in flight when other machines take some.
+
+    icecream's own advice, twice the processors here. Its daemon decides
+    how many of them run on this machine, so the rest wait or are away.
+    """
+	return 2 * (os.cpu_count() or 4)
+
+
+def sharing(cfg):
+	"""Whether this build's compiles go through icecream. Asked once.
+
+    Not where $SOURCE_DATE_EPOCH is set, which is somebody asking for the
+    same bytes every time: with `-g' gcc records the options it was run
+    with, and those differ on a machine icecream sent the file to.
+    """
+	if cfg.shares is None:
+		cfg.shares = (not os.environ.get("SOURCE_DATE_EPOCH")
+		              and icecream_daemon())
+	return cfg.shares
+
+
+def share_prefix(u, cfg, modules):
+	"""What goes in front of this unit's compile to send it away.
+
+    Not part of `compile_cmd', so what `-n', `--explain' and the
+    compilation database print stays the compiler's own line, which is what
+    a reader can paste. Nor of the object's key: the object is the same.
+    """
+	# A module build reads and writes BMIs beside the object, which
+	# icecream knows nothing about; assembly is quicker than sending it.
+	if modules or u.lang.unit == "crate" or not u.lang.cpp \
+	        or u.lang is _ASM_CPP or not sharing(cfg):
+		return []
+	cc = cfg.driver(u.cxx)
+	if cc not in cfg.shareable:
+		cfg.shareable[cc] = shareable_compiler(cc)
+	return ["icecc"] if cfg.shareable[cc] else []
+
+
+def without_icecream_log(err):
+	"""A compiler's output less what icecream says about itself.
+
+    A machine that went away is reported on the stderr of the compile that
+    was on it, which is then done here. Nothing is wrong with the file.
+    """
+	kept = []
+	for line in err.splitlines(True):
+		if line.startswith("ICECC["):
+			vinfo(line.strip())
+		else:
+			kept.append(line)
+	return "".join(kept)
+
+
+SHARE_WRAPPER = r"""#!/bin/sh
+# Written by `fmake --share', which says what it is for. A compile goes
+# through icecream, and a link, which stays on this machine, through mold.
+#
+# Asked for -MD or -MMD with no target, a compile that went to another
+# machine writes "x.o: ..." where a local one writes "build/x.o: ...". Make
+# connects the first with nothing, so a changed header rebuilds only what
+# happened to be compiled here.
+#
+# mold is left out where $SOURCE_DATE_EPOCH marks a package build, so what is
+# released is linked by the system's own ld; where the caller names a linker
+# or a linker script, which mold reads only in part; and with FMAKE_LD=ld.
+set -eu
+
+depends='' named='' output='' next='' link=1
+for arg in "$@"; do
+	if [ -n "$next" ]; then
+		output=$arg next=''
+		continue
+	fi
+	case $arg in
+	-MMD|-MD) depends=1 ;;
+	-MT*|-MQ*) named=1 ;;
+	-c|-S|-E|-M|-MM|-r|-fsyntax-only) link='' ;;
+	-fuse-ld*|-T*|-Wl,-T*|-Wl,--script*|-nostdlib|-m32) link='' ;;
+	-o) next=1 ;;
+	-o*) output=${arg#-o} ;;
+	esac
+done
+if [ -n "$depends" ] && [ -z "$named" ] && [ -n "$output" ]; then
+	set -- "$@" -MQ "$output"
+fi
+if [ -n "$link" ] && [ -n "$output" ] && [ -z "${SOURCE_DATE_EPOCH:-}" ] &&
+		[ "${FMAKE_LD:-mold}" = mold ] && command -v ld.mold >/dev/null; then
+	set -- "$@" -fuse-ld=mold
+fi
+# The real compiler is looked for in PATH, and must not turn out to be this.
+path=:$PATH:
+path=${path%%":${0%/*}:"*}:${path#*":${0%/*}:"}
+path=${path#:}
+PATH=${path%:}
+export ICECC_CLANG_REMOTE_CPP="${ICECC_CLANG_REMOTE_CPP:-1}"
+if command -v icecc >/dev/null; then
+	exec icecc "${0##*/}" "$@"
+fi
+exec "${0##*/}" "$@"
+"""
+RE_SHARED_NAME = re.compile(r"(?:cc|c\+\+|(?:gcc|g\+\+|clang|clang\+\+)"
+                            r"(?:-\d+)?)")
+
+
+def share_dir():
+	"""Where `--share' keeps its compilers. One directory per user."""
+	base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+	return os.path.join(base, "fmake", "share")
+
+
+def leave_share_dir():
+	"""Take `--share''s directory off PATH, for an fmake run under it.
+
+    fmake shares its own compiles. Left there, `cc' is the wrapper, and
+    icecc looking for the real one would find the wrapper again.
+    """
+	here = share_dir()
+	path = os.environ.get("PATH", "").split(os.pathsep)
+	if here in path:
+		os.environ["PATH"] = os.pathsep.join(d for d in path if d != here)
+
+
+def write_share_dir():
+	"""Make `share_dir' hold a wrapper for each compiler here.
+
+    Only the names PATH has: a `clang' that appeared because of this would
+    be found by whatever asks whether there is one. Written beside and
+    renamed, since another build may be running from it.
+    """
+	here = share_dir()
+	os.makedirs(here, exist_ok=True)
+	names = set()
+	for d in os.environ.get("PATH", "").split(os.pathsep):
+		try:
+			found = os.listdir(d or ".")
+		except OSError:
+			continue
+		names.update(n for n in found if RE_SHARED_NAME.fullmatch(n)
+		             and shareable_compiler(os.path.join(d, n)))
+	wrapper = os.path.join(here, "compiler")
+	try:
+		with open(wrapper) as fh:
+			same = fh.read() == SHARE_WRAPPER and os.access(wrapper, os.X_OK)
+	except OSError:
+		same = False
+	if not same:
+		fresh = f"{wrapper}.{os.getpid()}"
+		with open(fresh, "w") as fh:
+			fh.write(SHARE_WRAPPER)
+		os.chmod(fresh, 0o755)
+		os.replace(fresh, wrapper)
+	for n in set(os.listdir(here)) - names:
+		if RE_SHARED_NAME.fullmatch(n):
+			try:
+				os.unlink(os.path.join(here, n))
+			except FileNotFoundError:
+				pass
+	for n in names:
+		try:
+			os.symlink("compiler", os.path.join(here, n))
+		except FileExistsError:
+			pass
+	return here
+
+
+def do_share(directory, command):
+	"""Run `command' with its compiles shared, or say where the compilers are.
+
+    For a build that is not fmake's. The command is exec'd, so its exit
+    status, its signals and its terminal are its own; where nothing can be
+    shared, or the wrappers cannot be written, it runs as it is.
+    """
+	try:
+		os.chdir(directory)
+	except OSError as exc:
+		die(f"{directory}: {exc.strerror or exc}")
+	leave_share_dir()
+	here = None
+	if os.name != "nt" and icecream_daemon():
+		try:
+			here = write_share_dir()
+		except OSError as exc:
+			warn(f"compiles stay on this machine: {share_dir()}: "
+			     f"{exc.strerror or exc}")
+	if not command:
+		if here:
+			print(here)
+		return 0
+	if here:
+		os.environ["PATH"] = here + os.pathsep + os.environ.get("PATH", "")
+	else:
+		vinfo("no icecream daemon answers here, so the compiles stay on "
+		      "this machine")
+	try:
+		if os.name == "nt":
+			return subprocess.call(command)
+		os.execvp(command[0], command)
+	except OSError as exc:
+		die(f"--share: could not run {command[0]!r}: {exc.strerror or exc}")
+
+
 def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
                   broken=None, tree_headers=(), quiet=False, origins=None,
                   vendored=(), excluded=None, module_exports=()):
@@ -10628,10 +10917,25 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 	done = [0]
 	failures = []
 
+	shared = not dry_run and any(share_prefix(u, cfg, module_exports)
+	                             for u in todo)
+	if shared:
+		if not cfg.jobs_named:
+			jobs = max(jobs, shared_jobs())
+		# Once, and not over a single file, which is the edit and compile
+		# that would otherwise print it all day.
+		said = not (quiet or cfg.said_shared or len(todo) < 2)
+		cfg.said_shared |= said
+		(info if said else vinfo)(
+		     f"compiling through icecream, {jobs} at once "
+		     f"(ICECC=no keeps them on this machine)")
+
 	def run_one(u):
 		cmd = compile_cmd(u, cfg, incflags)
 		if dry_run:
 			return u, 0, ""
+		away = share_prefix(u, cfg, module_exports)
+		env = {**SHARE_ENV, **os.environ} if away else None
 		# gcc writes its BMIs to `gcm.cache/' relative to the working
 		# directory and offers no flag to move it, so the working
 		# directory is what decides whether a module build leaves a
@@ -10649,10 +10953,12 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		# naming subprocess.py. Measured; it is what the moc case
 		# asserts must never happen.
 		try:
-			r = run_child(cmd, cwd=_compile_cwd or root,
+			r = run_child(away + cmd, cwd=_compile_cwd or root,
 			              stdout=subprocess.PIPE,
-			              stderr=subprocess.PIPE,
+			              stderr=subprocess.PIPE, env=env,
 			              text=True, errors="replace")
+			if away:
+				r.stderr = without_icecream_log(r.stderr)
 		except OSError as exc:
 			# Named rather than traced back. Which SETTING chose it is
 			# not asked here: a compiler is reached through $CC, a
@@ -24377,7 +24683,8 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 			a(f"\t$({P}WINDRES) $(filter -I% -D%,$({P}{flags})) $< -o $@")
 			a("")
 			continue
-		dep = " ".join(u.lang.dep_flags(f"$(@:{obj_ext()}=.d)", phony=True))
+		dep = " ".join(u.lang.dep_flags(f"$(@:{obj_ext()}=.d)", phony=True)
+		               + u.lang.dep_target("$@"))
 		# The driver knows neither `.cppm' nor `.ixx' and would treat one
 		# as a linker input, so it is told the language here exactly as
 		# `compile_cmd' tells it.
@@ -29966,7 +30273,16 @@ def parse_args(argv):
 	p.add_argument("-C", "--directory", default=".",
 	               help="build the tree rooted here (default: .)")
 	p.add_argument("-j", "--jobs", type=int, default=0,
-	               help="parallel compile jobs (default: cpu count)")
+	               help="parallel compile jobs (default: cpu count, and "
+	                    "twice that where icecream takes some of them)")
+	p.add_argument("--share", nargs=argparse.REMAINDER, default=None,
+	               metavar="COMMAND",
+	               help="run COMMAND, a make or another build, with its C "
+	                    "and C++ compiles sent through icecream, where it "
+	                    "is installed, and its links through mold; with "
+	                    "no COMMAND, print the directory of compilers to "
+	                    "put first in PATH, or nothing where nothing can be "
+	                    "shared. fmake's own builds need no flag")
 	p.add_argument("--completion", nargs="?", const="bash", default=None,
 	               choices=("bash",), metavar="bash",
 	               help="write a shell completion to stdout and exit; "
@@ -30104,7 +30420,12 @@ def parse_args(argv):
 	# An interpreter is invoked as `fmake --run script.c a b -c`, and -c is
 	# the script's business. So the split is positional and the rule is
 	# simple to state: fmake's own options come before --run.
-	run_args = []
+	# `--share COMMAND' is split the same way and for the same reason, and
+	# whichever of the two comes first owns the other.
+	run_args, share_args = [], None
+	if "--share" in argv and "--run" not in argv[:argv.index("--share")]:
+		at = argv.index("--share")
+		argv, share_args = argv[:at], argv[at + 1:]
 	if "--run" in argv:
 		at = argv.index("--run")
 		if at + 1 >= len(argv):
@@ -30143,6 +30464,7 @@ def parse_args(argv):
 	args.force_link = [f for chunk in args.force_link
 	                   for f in split(chunk, "--force-link")]
 	args.run_args = run_args
+	args.share = share_args
 	# Refused here rather than ignored later. -i writes an answer into the
 	# config so that the *next* build uses it, and none of these three
 	# builds anything: --explain and --eject describe what would happen and
@@ -30201,6 +30523,9 @@ def main(argv):
 	global VERBOSE
 	args = parse_args(argv)
 	VERBOSE = args.verbose
+	if args.share is not None:
+		return do_share(args.directory, args.share)
+	leave_share_dir()
 	if args.eject:
 		progress_to(sys.stderr)
 	if args.features:

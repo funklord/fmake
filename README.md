@@ -1379,7 +1379,8 @@ Every flag the program accepts, which is the same list `--man` and
 | Flag | |
 |---|---|
 | `-C DIR` | build the tree rooted here |
-| `-j N` | parallel compile jobs (default: cpu count) |
+| `-j N` | parallel compile jobs (default: cpu count, and twice that where icecream takes some of them) |
+| `--share COMMAND` | run a make, or another build, with its C and C++ compiles sent through icecream; see [Sharing compiles with other machines](#sharing-compiles-with-other-machines) |
 | `-o DIR` | where to put the artifacts |
 | `-p NAME` | build profile from `[profile.NAME]` |
 | `-n` | print commands, run nothing, and change nothing in the tree — with `--install`, print the install plan without building for it |
@@ -1486,6 +1487,39 @@ they mean here — `0` and empty included. The emitted test is `$(filter-out 0,$
 than `ifdef DEBUG`, which is the idiom everyone reaches for and would make
 `DEBUG=0` mean *on*. The ejected file is the same either way, so ejecting
 while sanitizing does not bake a sanitizer into it.
+
+### Sharing compiles with other machines
+
+Where [icecream](https://github.com/icecc/icecream) is installed and its
+daemon is running, fmake hands it every C and C++ compile, and says so:
+
+```
+* compiling through icecream, 48 at once (ICECC=no keeps them on this machine)
+```
+
+Links, assembly, Rust, C++ modules and cross compiles stay here, and so does
+everything when `$SOURCE_DATE_EPOCH` is set, since gcc's debug information
+differs with the machine that compiled it. `-n` and `--explain` print the
+compiler's own command, which is the one to paste.
+
+A build that is not fmake's gets the same from `--share`:
+
+```
+$ fmake --share make -j40
+```
+
+It puts compilers of its own first in PATH, kept in `~/.cache/fmake/share`,
+and becomes the command. They also name the object in the dependency file,
+which icecream loses and make needs to notice a changed header, and link with
+mold where it is installed (`FMAKE_LD=ld` does not). Without icecream the
+command runs as it is. A Makefile can ask for them itself:
+
+```make
+SHARE := $(shell command -v fmake >/dev/null && fmake --share 2>/dev/null)
+ifneq ($(SHARE),)
+export PATH := $(SHARE):$(PATH)
+endif
+```
 
 ---
 
