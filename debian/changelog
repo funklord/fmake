@@ -1,3 +1,13 @@
+fmake (1.01-017) unstable; urgency=medium
+
+  * Files are no longer compiled only to look for C++ members that a
+    library such as Qt already provides: a quarter fewer in a large Qt
+    tree. A file that replaces one of the library's own is still found.
+  * fmake starts in less than half the time. The program in /usr/bin is a
+    launcher now, and the script is /usr/share/fmake/fmake.py.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 17 Dec 2026 18:39:47 +0100
+
 fmake (1.01-016) unstable; urgency=medium
 
   * A file called .a that is not an archive, such as 6502 assembly, no

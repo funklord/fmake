@@ -1,7 +1,8 @@
 # fmake does not need a build system, and this is not one. It exists so that
 # `make install` and `make deb` mean what everyone expects them to, and so
 # debhelper has the target it looks for. The program is a single script; all
-# `install` does is copy it and its manual page into place.
+# `install` does is copy it and its manual page into place, behind the
+# launcher that lets Python keep it compiled (tool/launcher.py).
 #
 # TARGETS
 #   make               -- write the manual page and the bash completion, both
@@ -15,7 +16,7 @@
 #   make version-check -- VERSION, the literal in the script and
 #                         debian/changelog all state one number; hold them to
 #                         each other
-#   make install-check -- install and uninstall name the same three files,
+#   make install-check -- install and uninstall name the same four files,
 #                         and each arrives with contents: install into a
 #                         scratch DESTDIR and fail if uninstall leaves
 #                         anything
@@ -80,6 +81,7 @@ DEB_EXTRA   = $(BUILD_DIR)/fmake_$(VERSION)_$(DEB_ARCH).buildinfo \
 PYTHON  ?= /usr/bin/env python3
 
 BINDIR  = $(DESTDIR)$(PREFIX)/bin
+LIBDIR  = $(DESTDIR)$(PREFIX)/share/fmake
 COMPDIR = $(DESTDIR)$(PREFIX)/share/bash-completion/completions
 MANDIR  = $(DESTDIR)$(PREFIX)/share/man/man1
 
@@ -118,16 +120,19 @@ fmake.bash: fmake
 	./fmake --completion bash > $@
 
 install: fmake.1 fmake.bash
-	install -d $(BINDIR) $(MANDIR) $(COMPDIR)
-	sed '1s|^#!.*|#!$(PYTHON)|' fmake > $(BINDIR)/fmake
+	install -d $(BINDIR) $(LIBDIR) $(MANDIR) $(COMPDIR)
+	sed '1{/^#!/d}' fmake > $(LIBDIR)/fmake.py
+	chmod 644 $(LIBDIR)/fmake.py
+	sed '1s|^#!.*|#!$(PYTHON)|' tool/launcher.py > $(BINDIR)/fmake
 	chmod 755 $(BINDIR)/fmake
 	install -m 644 fmake.1 $(MANDIR)/fmake.1
 	install -m 644 fmake.bash $(COMPDIR)/fmake
 
 uninstall:
-	rm -f $(BINDIR)/fmake $(MANDIR)/fmake.1 $(COMPDIR)/fmake
+	rm -f $(BINDIR)/fmake $(LIBDIR)/fmake.py $(MANDIR)/fmake.1 $(COMPDIR)/fmake
+	if [ -d $(LIBDIR) ]; then rmdir --ignore-fail-on-non-empty $(LIBDIR); fi
 
-# `install' names three files and `uninstall' names them again, and until
+# `install' names four files and `uninstall' names them again, and until
 # this target nothing compared the two lists. The failure that argues for
 # it is in the suite already, about the trees fmake builds rather than
 # about fmake: hydra's icons went unseen for eleven days when a rename
@@ -135,12 +140,12 @@ uninstall:
 # are two statements of one fact kept in step by hand.
 #
 # Behavioural rather than textual: install into a scratch DESTDIR, run
-# uninstall over the same one, and fail if anything is left. A fourth file
+# uninstall over the same one, and fail if anything is left. A fifth file
 # added to `install' and forgotten in `uninstall' is then a red `make
 # check' rather than a file that outlives the package. Parsing the recipes
 # would be a second thing to be wrong.
 #
-# All three installed files are required to be non-empty, not just the
+# All four installed files are required to be non-empty, not just the
 # program. A zero-byte manual page is what a failed `./fmake --man > $@'
 # used to leave behind -- see .DELETE_ON_ERROR above, which stops it being
 # produced; this is the artifact check that catches it however it arose.
@@ -156,7 +161,7 @@ install-check: DESTDIR = build/install-check
 install-check:
 	@rm -rf $(DESTDIR)
 	@$(MAKE) --no-print-directory install DESTDIR=$(DESTDIR) >/dev/null
-	@for f in $(BINDIR)/fmake $(MANDIR)/fmake.1 $(COMPDIR)/fmake; do \
+	@for f in $(BINDIR)/fmake $(LIBDIR)/fmake.py $(MANDIR)/fmake.1 $(COMPDIR)/fmake; do \
 		test -s "$$f" || { \
 			echo "install-check: install put nothing at $$f" >&2; \
 			rm -rf $(DESTDIR); exit 1; }; \
@@ -167,7 +172,7 @@ install-check:
 	 test -z "$$left" || { \
 		echo "install-check: uninstall left files behind:" >&2; \
 		printf '  %s\n' $$left >&2; exit 1; }
-	@echo "install-check: three files with contents, and uninstall names them"
+	@echo "install-check: four files with contents, and uninstall names them"
 
 check: version-check install-check hooks-check style test
 
@@ -267,7 +272,8 @@ version-check:
 # not known here: pinned to this package's name, in a directory checked
 # non-empty above.
 #
-# Last, the packaged program is asked its version. version-check compares
+# Last, the packaged program is unpacked and asked its version, launcher and
+# script together as they will be installed. version-check compares
 # three files, and passes while the binary says something else -- which
 # three of the first five trees to change version shipped (2026-12-11).
 deb: version-check
@@ -284,8 +290,11 @@ deb: version-check
 		if [ -e "../$$f" ]; then mv -f "../$$f" $(DEB_DIR)/; fi; \
 	done
 	@test -f $(DEB) || { echo "deb: $(DEB) was not produced" >&2; exit 1; }
-	@said=$$(dpkg-deb --fsys-tarfile $(DEB) | tar -xOf - ./usr/bin/fmake \
-	         | python3 - -V | sed -n '1s/^fmake \([^ ]*\).*/\1/p'); \
+	@rm -rf build/deb-check
+	@dpkg-deb -x $(DEB) build/deb-check
+	@said=$$(python3 build/deb-check/usr/bin/fmake -V \
+	         | sed -n '1s/^fmake \([^ ]*\).*/\1/p'); \
+	 rm -rf build/deb-check; \
 	 test "$$said" = "$(VERSION)" || { \
 		echo "deb: the packaged fmake says '$$said', VERSION says $(VERSION)" >&2; \
 		exit 1; }

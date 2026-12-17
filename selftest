@@ -41678,6 +41678,32 @@ def the_packaged_script_has_an_absolute_interpreter(t):
 		got = subprocess.run([installed, "-V"], capture_output=True, text=True)
 		check(got.returncode == 0 and "fmake" in got.stdout,
 		      f"the installed copy does not run: {got.stdout}{got.stderr}")
+		# Section 689: started through the launcher it is the same build,
+		# and the compiled form is kept, once, for this file and not for
+		# the standard library. A cache that cannot be written, and one
+		# that belongs to somebody else, as under sudo, are run without.
+		check(got.stdout == subprocess.run(
+		      [FMAKE, "-V"], capture_output=True, text=True).stdout,
+		      f"the installed copy calls itself another build: {got.stdout}")
+		cache = os.path.join(stage, "cache")
+		os.mkdir(cache)
+		env = dict(os.environ, XDG_CACHE_HOME=cache)
+		def kept():
+			return [f for _d, _s, files in os.walk(cache) for f in files]
+		subprocess.run([installed, "-V"], env=env, capture_output=True)
+		check(len(kept()) == 1 and kept()[0].startswith("fmake."),
+		      f"kept something else than fmake compiled: {kept()}")
+		script = os.path.join(stage, "usr/share/fmake/fmake.py")
+		with open(script, "a") as fh:
+			fh.write("\nVERSION = 'changed'\nprint('new text')\n")
+		again = subprocess.run([installed, "-V"], env=env,
+		                       capture_output=True, text=True)
+		check("new text" in again.stdout,
+		      "a compiled form older than the script was run")
+		again = subprocess.run([installed, "-V"], capture_output=True,
+		                       env=dict(env, XDG_CACHE_HOME="/proc/none"),
+		                       text=True)
+		check(again.returncode == 0, f"no cache to write to: {again.stderr}")
 	finally:
 		shutil.rmtree(stage, ignore_errors=True)
 

@@ -182,7 +182,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-016"
+VERSION     = "1.01-017"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -30958,7 +30958,8 @@ def main(argv):
 	return _locked_build(args)
 
 
-if __name__ == "__main__":
+def run_as_program():
+	"""Run as the program, from this file or from the installed launcher."""
 	# Before anything is started, so that a signal arriving during the first
 	# compile finds a handler rather than the default.
 	for _sig in (signal.SIGINT, signal.SIGTERM):
@@ -30973,3 +30974,7 @@ if __name__ == "__main__":
 		sys.exit(130)
 	except BrokenPipeError:
 		os._exit(0)
+
+
+if __name__ == "__main__":
+	run_as_program()

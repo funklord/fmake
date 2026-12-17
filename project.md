@@ -738,6 +738,7 @@ that had been green about nothing for five commits ·
 [686. Half of a build with nothing to do](#686-half-of-a-build-with-nothing-to-do)
 [687. A file called .a that is no archive](#687-a-file-called-a-that-is-no-archive)
 [688. An excused failure is remembered](#688-an-excused-failure-is-remembered)
+[689. The installed fmake is started compiled](#689-the-installed-fmake-is-started-compiled)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -1670,7 +1671,8 @@ rebuild anything it doesn't have to.
   object — and the binary is then left as it was, with the build reporting
   success.
 
-Interpreter startup is ~25-35ms versus ~3ms for a native binary. Real, and it is
+Interpreter startup is ~25-35ms versus ~3ms for a native binary, and compiling
+fmake's own text was half a second more until section 689. Real, and it is
 the one thing an interpreted implementation genuinely costs — visible only on
 no-op builds, and noise next to a single compiler invocation. Not worth choosing
 a language over.
@@ -33572,6 +33574,8 @@ place, and every program compared byte for byte, 2026-12-17:
 | qtty | 36 | 25 | the same |
 | hydra | 401 | 299 | the same |
 | snurra | 335 | 265 | the same |
+| fuzzypickles | 712 | 647 | the same |
+| netcfgd | 190 | 152 | the same |
 | qtview | 89 | 88 | the same |
 
 snurra also found a crash in the first version, over a name that another
@@ -51594,3 +51598,28 @@ and 667's then changes the header and sees it tried again.
 In the same pass `tool/sibling_sweep.py` stopped calling a tree that ran
 out of time a failure, and leaves the number of jobs to fmake: its four
 kept icecream from helping, and three trees read as broken.
+
+## 689. The installed fmake is started compiled
+
+`fmake --share` is something a Makefile may now run each time it is read
+(section 683), which made the start worth measuring: 0.63 s of processor
+time, and 0.9 to 1.9 s elapsed on a busy machine, nearly all of it Python
+compiling 30,000 lines. Python keeps the compiled form of a module it
+imports and never of the script it is given. Loading it takes 6 ms.
+
+`make install` therefore puts the script at `share/fmake/fmake.py`, and
+at `bin/fmake` a launcher (`tool/launcher.py`) that loads it as a module.
+The start is 0.25 s. The repository still holds one script that runs
+wherever it is copied, compiled each time as before, and both call
+themselves the same build (section 669).
+
+**The compiled form is kept in the user's cache**, `~/.cache/fmake`, and
+checked against the script's date and size by Python itself. Rejected:
+compiling when the package is installed, which needs maintainer scripts
+and leaves files `make uninstall` has to know of, for each Python. Where
+the cache belongs to somebody else, as under `sudo`, or cannot be
+written, nothing is kept and fmake runs as it did.
+
+Case `the_packaged_script_has_an_absolute_interpreter` checks what is
+kept, that a changed script is not run from an old one, and the cache
+that cannot be written.
