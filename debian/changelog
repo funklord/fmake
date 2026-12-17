@@ -1,3 +1,17 @@
+fmake (1.01-014) unstable; urgency=medium
+
+  * C and C++ compiles go through icecream where its daemon is running,
+    and more of them at once. ICECC=no keeps them on this machine.
+  * fmake --share COMMAND runs a make or another build the same way.
+  * An ejected Makefile names each object in its dependency file, so a
+    changed header rebuilds every object compiled through icecream.
+  * A source whose own header defines its functions while an option is
+    off no longer fails the build; the option is named.
+  * After a failed link, a library fmake.toml names that the linker cannot
+    find is named.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 17 Dec 2026 13:58:26 +0100
+
 fmake (1.01-013) unstable; urgency=medium
 
   * After a failed build, a directory fmake.toml puts on the include or
