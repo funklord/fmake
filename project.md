@@ -734,6 +734,7 @@ that had been green about nothing for five commits ·
 [682. A library the configuration names and the linker cannot find](#682-a-library-the-configuration-names-and-the-linker-cannot-find)
 [683. Compiles shared with other machines](#683-compiles-shared-with-other-machines)
 [684. A source its own header switched off](#684-a-source-its-own-header-switched-off)
+[685. A new fmake keeps the objects](#685-a-new-fmake-keeps-the-objects)
 [686. Half of a build with nothing to do](#686-half-of-a-build-with-nothing-to-do)
 
 If you read one section, read §3: everything else follows from it. If you read
@@ -51459,6 +51460,34 @@ any other error is broken.
 
 Case `a_source_its_own_header_switched_off_is_not_a_failure`, whose
 controls are those two.
+
+## 685. A new fmake keeps the objects
+
+Found on 2026-12-17 while timing two fmakes against each other on hydra:
+each run recompiled the whole tree. The cache records which fmake wrote
+it, and another fmake's was dropped whole, because nearly everything in
+it is that fmake's reading of the tree and a scanner fix is an fmake that
+reads differently. That is right for the scans. An object is not a
+reading: it is what the compiler made from a command and some files, and
+neither changes with a release. So each release cost every tree a full
+build, ten minutes for hydra.
+
+The object entries are kept now, marked unread. `compile_units` accepts
+one where its key matches as always, and where the command this fmake
+would run is the one recorded with it, since the key covers what went
+into a command and not how fmake spelled it. Its symbols are then read
+again from the object with `nm`, because how they are read is what a new
+fmake may do differently. An entry that records no command, which is
+every one written before this, is compiled once more. Scans, links and
+the generators' stamps are dropped as before.
+
+On hydra, 262 units and Qt WebEngine, the first build after a change of
+fmake is 65 s with nothing compiled, where it was ten minutes. What it
+still does is run moc, scan, read the objects and link.
+
+Case `a_new_fmake_keeps_the_objects_and_reads_them_again` empties the
+entries' symbols, so that only reading them again can link, and has an
+entry with another command and a cache in another format as controls.
 
 ## 686. Half of a build with nothing to do
 

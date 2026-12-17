@@ -27158,6 +27158,44 @@ def a_file_nothing_reaches_is_reported_when_it_appears(t):
 
 
 @case
+def a_new_fmake_keeps_the_objects_and_reads_them_again(t):
+	"""Section 685. A cache another fmake wrote was dropped whole, so each
+	release recompiled every tree: ten minutes of hydra for an fmake that
+	compiles it with the same commands. The objects stay now. What the
+	other fmake read out of them does not: the entries are emptied of
+	their symbols here, and only reading again links f.c.
+
+	The controls are an entry whose command differs, and a cache in
+	another format: both compile everything."""
+	t.write("main.c", "int f(void);\nint main(void){ return f(); }\n")
+	t.write("f.c", "int f(void){ return 4; }\n")
+	check(t.fmake("-o", "out").returncode == 0, "the first build failed")
+	cache = os.path.join(t.dir, ".fmake", "cache.json")
+	prog = "out/" + os.path.basename(t.dir)
+
+	def handed_over(**change):
+		"""Build again with the cache as another fmake's."""
+		with open(cache) as fh:
+			d = json.load(fh)
+		d["fmake"] = "00000000"
+		d["version"] = change.pop("version", d["version"])
+		for ent in d["objects"].values():
+			ent.update(u=[], s=[], w=[], **change)
+		with open(cache, "w") as fh:
+			json.dump(d, fh)
+		os.remove(os.path.join(t.dir, prog))
+		r = t.fmake("-o", "out")
+		check(r.returncode == 0 and t.run(prog).returncode == 4,
+		      f"not built after the change of fmake: {r.stdout}{r.stderr}")
+		return compiled(r)
+
+	check(not handed_over(), "a new fmake recompiled what had not changed")
+	check(not compiled(t.fmake("-o", "out")), "and it did not settle")
+	check(handed_over(cmd="other"), "another command's object was kept")
+	check(handed_over(version=-1), "another format's object was kept")
+
+
+@case
 def a_discarded_cache_says_why_it_was_discarded(t):
 	"""A discarded cache recompiles the tree and used to say nothing.
 

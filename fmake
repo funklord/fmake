@@ -182,7 +182,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-014"
+VERSION     = "1.01-015"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -8719,7 +8719,9 @@ class Cache:
 				       else "written by another fmake"
 				       if d.get("fmake") != build_identity()
 				       else "a section has the wrong type")
-				vinfo(f"cache discarded and the tree will rebuild: {why}")
+				vinfo(f"cache discarded and the tree will "
+				      + ("be read again" if why.startswith("written")
+				         else "rebuild") + f": {why}")
 				# Nested rather than a sibling `elif'. Written as one it
 				# shadowed this branch completely, and what that costs is
 				# not a missing message: generated sources would be left
@@ -8732,6 +8734,16 @@ class Cache:
 				# that list and by nothing else -- so dropping it would
 				# leave generated sources behind in somebody's tree every
 				# time fmake changed.
+				# The objects too, where it is only another fmake. An entry
+				# holds what the object was made from, which is as true as
+				# it was, and what this fmake's predecessor read out of
+				# it, which is not taken: `compile_units' reads it again
+				# (section 685). Without this every release of fmake
+				# recompiled every tree, 10 minutes of hydra.
+				if (d.get("version") == CACHE_VER and _well_shaped(d)):
+					self.data["objects"] = {
+					    k: dict(v, unread=1)
+					    for k, v in d["objects"].items()}
 				if isinstance(d.get("generated_outputs"), dict):
 					self.data["generated_outputs"] = {
 					    k: v for k, v in d["generated_outputs"].items()
@@ -10895,6 +10907,11 @@ def do_share(directory, command):
 		die(f"--share: could not run {command[0]!r}: {exc.strerror or exc}")
 
 
+def command_key(u, cfg, incflags):
+	"""The compile's own command, hashed, for an fmake that did not run it."""
+	return sha("\0".join(compile_cmd(u, cfg, incflags)))
+
+
 def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
                   broken=None, tree_headers=(), quiet=False, origins=None,
                   vendored=(), excluded=None, module_exports=()):
@@ -10924,7 +10941,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 	# per loop rather than held across the compile below, because the
 	# second sweep reads depfiles the compiler has since rewritten.
 	kmemo = {}
-	todo = []
+	todo, unread = [], []
 	for u in units:
 		if u.compiled:
 			continue
@@ -10932,6 +10949,16 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		key = object_key(u, cfg, cache, root, incflags, iface, None, kmemo)
 		if (ent and ent.get("key") == key and key is not None
 		        and _same_file(u.obj, ent.get("size"))):
+			if ent.get("unread"):
+				# Another fmake's entry. The key covers what went into the
+				# object but not how that fmake spelled the command, so
+				# the command is compared as well; one that recorded none
+				# is compiled again.
+				if ent.get("cmd") == command_key(u, cfg, incflags):
+					unread.append(u)
+					continue
+				todo.append(u)
+				continue
 			u.undef  = set(ent["u"])
 			u.strong = set(ent["s"])
 			u.weak   = set(ent["w"])
@@ -10940,6 +10967,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			continue
 		todo.append(u)
 
+	if unread:
+		read_symbols(unread, cfg, jobs)
+		for u in unread:
+			ent = cache.objects[u.key + cfg.object_slot]
+			del ent["unread"]
+			ent.update(u=sorted(u.undef), s=sorted(u.strong),
+			           w=sorted(u.weak))
+			vinfo(f"cached {u.rel}, read again")
 	if not todo:
 		return False
 
@@ -11635,6 +11670,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		                      kmemo),
 		    "u": sorted(u.undef), "s": sorted(u.strong), "w": sorted(u.weak),
 		    "size": _file_size(u.obj),
+		    "cmd": command_key(u, cfg, incflags),
 		}
 	return True
 
