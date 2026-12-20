@@ -4341,6 +4341,35 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def a_function_a_feature_macro_declares_says_so(t):
+	"""Section 697. st and foot call wcwidth() with <wchar.h> included, and
+	glibc declares it there only for a program that asks: `implicit
+	declaration of function' was all that was said.
+
+	Compiled again with the macro, so the advice is never a guess. The
+	controls are a function nothing declares, and the same call with the
+	macro already in fmake.toml, which builds."""
+	t.write("main.c", "#include <wchar.h>\n"
+	        "int main(void){ return wcwidth(L'a') - 1; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	if r.returncode == 0:
+		raise Skip("this C library declares wcwidth unasked")
+	check("wcwidth is declared here once _GNU_SOURCE is defined" in out,
+	      f"the macro that declares it was not named: {out}")
+	t.write("fmake.toml", '[project]\ndefines = ["_GNU_SOURCE"]\n')
+	r = t.fmake()
+	check(r.returncode == 0, f"the advice does not work: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	t.write("main.c", "#include <wchar.h>\n"
+	        "int main(void){ return no_such_call(1); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "_GNU_SOURCE" not in out,
+	      f"a call nothing declares was blamed on a macro: {out}")
+
+
+@case
 def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
 	"""Section 693. cutemaze, 2048-qt, vis, moon-buggy and xclip each stop
 	on a macro their own build passes, and the compiler says only that it

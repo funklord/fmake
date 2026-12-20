@@ -10868,6 +10868,45 @@ def _guarded_declaration(msg, hit, root, cfg):
 	return None
 
 
+def _declared_with_gnu_source(msg, u, cfg, incflags):
+	"""The undeclared name that _GNU_SOURCE declares in this file, or None.
+
+    `wcwidth' stands in <wchar.h> between conditions the C library reads
+    off feature macros, so st.c includes the right header and still has no
+    declaration. st's and foot's own builds pass a macro for it (section
+    697). Whether that is the cause is asked of the compiler, by compiling
+    the file again with the macro and seeing whether this error is gone:
+    one compile, on the way to reporting a failure.
+
+    C only. g++ defines the macro itself.
+    """
+	m = RE_UNDECLARED_CALL.search(msg)
+	if not m or u.cxx or u.lang.unit == "crate" or u.lang.resource:
+		return None
+	name = next(g for g in m.groups() if g)
+	cmd, skip = [], False
+	for word in compile_cmd(u, cfg, incflags):
+		if skip or word in ("-o", "-MF"):
+			skip = not skip
+		elif word not in ("-c", "-MD", "-MMD"):
+			cmd.append(word)
+	if any(w.startswith("-D_GNU_SOURCE") for w in cmd):
+		return None
+	try:
+		r = subprocess.run([*cmd, "-D_GNU_SOURCE", "-fsyntax-only"],
+		                   capture_output=True, text=True, errors="replace",
+		                   timeout=60)
+	except (OSError, subprocess.SubprocessError):
+		return None
+	still = {g for hit in RE_UNDECLARED_CALL.finditer(r.stderr)
+	         for g in hit.groups() if g}
+	# A run that stopped early, on a missing header say, shows no such
+	# error either: what it did reach is only known if it got to the end.
+	if name in still or "fatal error" in r.stderr:
+		return None
+	return name
+
+
 RE_DIAG_AT = re.compile(r"^(\S.*?):(\d+):(?:\d+:)? (?:fatal )?"
                         r"(error|note): (.*)$", re.M)
 RE_IF_NAME = re.compile(r"[ \t]*#[ \t]*(?:(ifdef|ifndef)[ \t]+(\w+)"
@@ -11646,6 +11685,13 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				note(f"-D{_macros[0]} with --cflags, or [project] defines "
 				     f"= [\"{_macros[0]}\"] in {CONF_FILE}, if this "
 				     f"machine has what it stands for")
+			else:
+				_gnu = _declared_with_gnu_source(msg, first_unit, cfg,
+				                                 incflags)
+				if _gnu:
+					note(f"{_gnu} is declared here once _GNU_SOURCE is "
+					     f"defined: [project] defines = "
+					     f"[\"_GNU_SOURCE\"] in {CONF_FILE}")
 
 			miss = _missing_header(msg)
 			if miss:

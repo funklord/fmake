@@ -746,6 +746,7 @@ that had been green about nothing for five commits ·
 [694. A release's directory, and a bystander blamed](#694-a-releases-directory-and-a-bystander-blamed)
 [695. A Wayland protocol's header names its XML](#695-a-wayland-protocols-header-names-its-xml)
 [696. A library with no .pc is a build dependency too](#696-a-library-with-no-pc-is-a-build-dependency-too)
+[697. A function only a feature macro declares](#697-a-function-only-a-feature-macro-declares)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51843,3 +51844,24 @@ slurp 1.5.0's tarball, with a maintainer, a description and a licence text,
 now gives a `.deb` whose five dependencies are right.
 
 Case `a_library_found_by_its_symbols_is_a_build_dependency`.
+
+## 697. A function only a feature macro declares
+
+st and foot call `wcwidth` with `<wchar.h>` included, and fmake had nothing
+to say beyond gcc's `implicit declaration`. glibc declares it only for a
+program that asks with a feature macro, and both programs' own builds pass
+one. Section 676 finds a header included under a condition; this is a
+header that was included, with the condition inside it.
+
+Reading glibc's conditions to find which macro would do was not considered.
+The compiler can be asked: the file is compiled again with `-D_GNU_SOURCE`
+and `-fsyntax-only`, and where the error is gone, the macro was the cause
+and fmake says so. It costs one compile for each such error, on a build
+that has already failed. A run that stops on a missing header proves
+nothing and is not used. C only, as g++ defines the macro itself.
+
+**It is not passed unasked**, though nearly every program would build with
+it. It changes which functions some names mean, `strerror_r` and `basename`
+among them, so it is the program's to choose.
+
+Case `a_function_a_feature_macro_declares_says_so`.
