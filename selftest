@@ -576,6 +576,12 @@ def an_unpacked_release_is_named_without_its_version(t):
 		check(r.returncode == 0, f"{made} did not build: {r.stderr}")
 		check(os.path.isfile(os.path.join(where, want)),
 		      f"{made} did not build {want}: {r.stdout}")
+	# A release whose program is in a directory of the project's name keeps
+	# the version: `qimgv' would be built over qimgv/ (qimgv 1.0.3).
+	t.write("qimgv-1.0.3/qimgv/main.cpp", "int main() { return 0; }\n")
+	where = os.path.join(t.dir, "qimgv-1.0.3")
+	r = subprocess.run([FMAKE, "-C", where], capture_output=True, text=True)
+	check(r.returncode == 0, f"the release was refused: {r.stdout}{r.stderr}")
 
 
 @case
@@ -40461,6 +40467,24 @@ int main(void){ thing t; return 0; }
 	check("QT_NO_KEYWORDS" not in out,
 	      f"`public slots:' is Qt's own spelling and took the advice "
 	      f"anyway: {out}")
+
+
+@case
+def emit_as_qt_uses_it_is_not_a_keyword_clash(t):
+	"""Section 710. cutecom's searchpanel.cpp failed for a reason of its own
+	on a line holding `emit findNext(...)', and fmake said the file used
+	`emit' as a name and to define QT_NO_KEYWORDS. The pattern let `\\s*'
+	match nothing so its look-ahead saw the space. Qt's own use is not a
+	clash; `int emit' still is."""
+	_need_qt()
+	t.write("main.cpp", "#include <QObject>\nstruct S : QObject {\n"
+	        "\tQ_OBJECT\npublic:\n\tvoid go() { emit gone(nope); }\n"
+	        "signals:\n\tvoid gone(int);\n};\nint main() { return 0; }\n"
+	        '#include "main.moc"\n')
+	out = t.fmake()
+	out = out.stdout + out.stderr
+	check("nope" in out and "QT_NO_KEYWORDS" not in out,
+	      f"Qt's own emit was taken for the word used as a name: {out}")
 
 
 @case

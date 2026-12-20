@@ -759,6 +759,7 @@ that had been green about nothing for five commits ·
 [707. A protobuf header names its .proto](#707-a-protobuf-header-names-its-proto)
 [708. Explain and eject forgive what the build forgives](#708-explain-and-eject-forgive-what-the-build-forgives)
 [709. Qt 5's API under Qt 6](#709-qt-5s-api-under-qt-6)
+[710. Rerunning the Qt programs](#710-rerunning-the-qt-programs)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52167,3 +52168,29 @@ built against is the program's choice, and a build that switched by itself
 on a failure would build against a different Qt from one run to the next.
 
 Case `qt5_api_under_qt6_names_the_qt5_on_this_machine`.
+
+## 710. Rerunning the Qt programs
+
+The Qt programs that had timed out under load or stopped at rcc were built
+again with sections 703 to 709 in. Three things came of it.
+
+**qimgv was refused, and section 694 did it.** Its tarball unpacks into
+`qimgv-1.0.2/` with the program in `qimgv/main.cpp`. With the version
+stripped the project is `qimgv`, a `main.cpp` in a directory named like the
+project is named after it (section 677), and that is the directory beside
+it, so the tree was refused as the Pitfalls describe. A release name keeps
+its version where the bare name is a directory at the root: the program is
+`qimgv-1.0.2-qimgv`, as before 694.
+
+**cutecom was told to define `QT_NO_KEYWORDS`.** A file that failed for a
+reason of its own held `emit findNext(...)` on the failing line, Qt's own
+use, and `RE_QT_KEYWORD_ID` matched it: `\s*(?![:\w])` let `\s*` match
+nothing, and the look-ahead then saw the space. The whitespace is inside the
+look-ahead now. `emit closing();` and `signals :` are not clashes; `int emit`
+and `slots[5]` still are. That was in section 465 since it was written.
+
+**Section 709 missed cutecom's `QRegExp`**, which g++ words as "does not
+name a type" where a declaration is made with it. That wording counts too.
+
+Case `emit_as_qt_uses_it_is_not_a_keyword_clash`, and the release-name case
+has qimgv's shape.
