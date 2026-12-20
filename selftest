@@ -4343,6 +4343,37 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def qt5_api_under_qt6_names_the_qt5_on_this_machine(t):
+	"""Section 709. sqlitebrowser is written for Qt 5, fmake chose Qt 6 as
+	the newest, and fifty-seven files failed on QRegExp, midRef and the rest
+	of what Qt 6 removed. Where Qt 5 is installed too, the moc line that
+	moves the build to it is given; with it the program builds. The
+	control is an undeclared name that is nobody's."""
+	_need_qt()
+	bins = subprocess.run(["pkg-config", "--variable=host_bins", "Qt5Core"],
+	                      capture_output=True, text=True).stdout.strip()
+	moc5 = os.path.join(bins, "moc") if bins else ""
+	if not os.access(moc5, os.X_OK):
+		raise Skip("Qt 5's moc not installed beside Qt 6")
+	t.write("main.cpp", "#include <QStringList>\n"
+	        'int main(){ QRegExp r("a"); return r.isValid() ? 0 : 1; }\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	if r.returncode == 0:
+		raise Skip("this build chose Qt 5 already")
+	check(f"[toolchain] moc = '{moc5}'" in out,
+	      f"the Qt 5 on this machine was not named: {out}")
+	t.write("fmake.toml", f"[toolchain]\nmoc = '{moc5}'\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"the advice does not work: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	t.write("main.cpp", "#include <QString>\nint main(){ return nobody(); }\n")
+	out = t.fmake()
+	check("Qt 5's" not in out.stdout + out.stderr,
+	      f"an undeclared name that is nobody's was blamed on Qt 6: {out.stdout}")
+
+
+@case
 def explain_and_eject_forgive_a_switched_off_source_as_the_build_does(t):
 	"""Section 708. fuzzypickles builds with exit 0, section 684 forgiving
 	snurra's spectrum.cpp, which its own header switches off; --explain,

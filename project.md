@@ -758,6 +758,7 @@ that had been green about nothing for five commits ·
 [706. Qt's private headers](#706-qts-private-headers)
 [707. A protobuf header names its .proto](#707-a-protobuf-header-names-its-proto)
 [708. Explain and eject forgive what the build forgives](#708-explain-and-eject-forgive-what-the-build-forgives)
+[709. Qt 5's API under Qt 6](#709-qt-5s-api-under-qt-6)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52145,3 +52146,24 @@ build records them. A switched-off source with a second error of its own is
 not forgiven by any mode.
 
 Case `explain_and_eject_forgive_a_switched_off_source_as_the_build_does`.
+
+## 709. Qt 5's API under Qt 6
+
+sqlitebrowser is written for Qt 5. fmake answers for the newest Qt, Qt 6,
+and fifty-seven files failed on `QRegExp`, `QString::midRef`,
+`QFontMetrics::width` and the rest of what Qt 6 removed, with nothing said
+about why. `[toolchain] moc` moves the whole build to the Qt that moc
+belongs to (section 17's `qt_preference`), and Qt 5 is installed here.
+
+Where a failure names one of those removed names, the build uses Qt 6, and
+Qt 5's moc is installed, fmake says so once, with the line. A member name on
+its own, such as `width`, counts only beside one of Qt's classes in the
+same message. The list is of names Qt 6 removed, not of everything Qt 5
+had: a name that Qt 6 renamed in place reads as an ordinary error and gets
+no such advice.
+
+Not done: choosing Qt 5 unasked from the errors. Which Qt a program is
+built against is the program's choice, and a build that switched by itself
+on a failure would build against a different Qt from one run to the next.
+
+Case `qt5_api_under_qt6_names_the_qt5_on_this_machine`.

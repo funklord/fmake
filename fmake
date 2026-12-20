@@ -10498,6 +10498,37 @@ _AC_INIT_NAMES = frozenset(("PACKAGE_NAME", "PACKAGE_VERSION",
                             "PACKAGE", "VERSION"))
 
 
+# Qt 5 names Qt 6 took away, as the compiler words their absence. A program
+# written for Qt 5 meets them first: sqlitebrowser stopped on QRegExp,
+# midRef, QFontMetrics::width and a dozen more (section 709).
+RE_QT5_ONLY = re.compile(
+    r"[‘'`\"](QRegExp|QStringRef|QLinkedList|QTextCodec|QDesktopWidget|"
+    r"QMatrix|qLowerBound|qUpperBound|qSort|qFind|qCopy|qFill|"
+    r"midRef|leftRef|rightRef|width|delta|sprintf|vsprintf|"
+    r"setMargin|orientation|pos|globalPos|QRegExpValidator)[’'\"]"
+    r".{0,40}(?:not declared|has no member|is not a member|undeclared)")
+
+
+def _qt5_instead(msg, pkg):
+	"""(the Qt 5 name, Qt 5's moc) where this failure is Qt 5's API
+	under Qt 6, or None. Only where Qt 6 is the one in use and Qt 5's moc
+	is installed: otherwise there is nothing to switch to."""
+	m = RE_QT5_ONLY.search(msg)
+	if not m or pkg is None or not pkg.qt_order[:1] == ("Qt6",):
+		return None
+	if m.group(1) in ("width", "delta", "sprintf", "vsprintf", "setMargin",
+	                  "orientation", "pos", "globalPos"):
+		# A member name alone says little; Qt's class beside it does.
+		if not re.search(r"class Q[A-Z]\w*’|‘class Q[A-Z]\w*|"
+		                 r"'class Q[A-Z]\w*'", msg):
+			return None
+	bins = pkg.variable("Qt5Core", "host_bins")
+	moc = os.path.join(bins, "moc") if bins else None
+	if not moc or not os.access(moc, os.X_OK):
+		return None
+	return m.group(1), moc
+
+
 def _build_file_define(name, root, blame):
 	"""Where this tree's own build gives a macro its value, or None.
 
@@ -11694,6 +11725,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			groups.setdefault(first or err.strip()[:200], []).append((u, err))
 		say()
 		_asked = set()      # undeclared names already looked up
+		_qt5_said = False   # said once a run
 		for msg, hit in sorted(groups.items(), key=lambda kv: -len(kv[1])):
 			first_unit, first_err = hit[0]
 			warn(f"{msg}" if msg else "compilation failed")
@@ -11878,6 +11910,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 					note(f"{_gnu} is declared here once _GNU_SOURCE is "
 					     f"defined: [project] defines = "
 					     f"[\"_GNU_SOURCE\"] in {CONF_FILE}")
+
+			_qt5 = (None if _qt5_said else
+			        _qt5_instead(msg, getattr(cfg, "pkg", None)))
+			if _qt5:
+				_qt5_said = True
+				note(f"{_qt5[0]} is Qt 5's, and Qt 6 removed it; this "
+				     f"machine has Qt 5 too, and [toolchain] moc = "
+				     f"'{_qt5[1]}' in {CONF_FILE} builds against it")
 
 			miss = _missing_header(msg)
 			if miss:
@@ -17996,6 +18036,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# build comes from the one major -- including the moc outputs, whose
 	# includes are the ones that gave the disagreement away.
 	pkg.qt_order = qt_preference(cfg.moc, pkg)
+	# For advice given where only cfg is at hand (compile_units).
+	cfg.pkg = pkg
 	# Relative to the tree, not to wherever the command was typed. Its own
 	# default is the project root, so `-o build' meaning `$PWD/build' put
 	# the binaries somewhere the default never would -- and made the two
