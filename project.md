@@ -757,6 +757,7 @@ that had been green about nothing for five commits ·
 [705. A header moc cannot read](#705-a-header-moc-cannot-read)
 [706. Qt's private headers](#706-qts-private-headers)
 [707. A protobuf header names its .proto](#707-a-protobuf-header-names-its-proto)
+[708. Explain and eject forgive what the build forgives](#708-explain-and-eject-forgive-what-the-build-forgives)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52127,3 +52128,20 @@ Not done: protobuf-c (`.pb-c.h`) and gRPC's `.grpc.pb.h`. Each is the same
 shape with a plugin, and nothing here uses either.
 
 Case `a_protobuf_header_is_written_from_its_proto`.
+
+## 708. Explain and eject forgive what the build forgives
+
+Found by running every mode on fuzzypickles in a `test-run` copy. The build
+exits 0: snurra's `spectrum.cpp` does not compile, and section 684 forgives
+it, since its own header defines the same functions while
+`CONFIG_SNURRA_EQ_LINE` is off. `--explain`, `--eject make` and
+`--eject ninja` exited 1 over the same file. Section 650 made those modes
+forgive what the build forgives, and listed what that was: the needless
+guesses of section 600. Section 684 came later and added a second kind,
+which the list did not have. 1.01-018 does the same.
+
+`needless_guesses` takes the switched-off sources too, recorded as the
+build records them. A switched-off source with a second error of its own is
+not forgiven by any mode.
+
+Case `explain_and_eject_forgive_a_switched_off_source_as_the_build_does`.

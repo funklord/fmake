@@ -4343,6 +4343,31 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def explain_and_eject_forgive_a_switched_off_source_as_the_build_does(t):
+	"""Section 708. fuzzypickles builds with exit 0, section 684 forgiving
+	snurra's spectrum.cpp, which its own header switches off; --explain,
+	--eject make and --eject ninja exited 1 over the same file. They agree
+	now. The control is the same source with a second error of its own,
+	which every mode still refuses."""
+	t.write("eq.h", "#ifndef EQ_H\n#define EQ_H\n#ifdef CONFIG_EQ\n"
+	        "int eq(void);\n#else\nstatic inline int eq(void) { return 0; }\n"
+	        "#endif\n#endif\n")
+	t.write("eq.c", '#include "eq.h"\nint eq(void) { return 3; }\n')
+	t.write("main.c", '#include "eq.h"\nint main(void){ return eq(); }\n')
+	check(t.fmake().returncode == 0, "the build does not forgive it")
+	for mode in (["--explain"], ["--eject", "make"], ["--eject", "ninja"]):
+		r = t.fmake(*mode)
+		check(r.returncode == 0,
+		      f"{' '.join(mode)} exited {r.returncode} where the build "
+		      f"exits 0: {r.stderr[-600:]}")
+	t.write("eq.c", '#include "eq.h"\nint eq(void) { return 3; }\n'
+	        "int more(void) { return nope; }\n")
+	for mode in ([], ["--explain"], ["--eject", "make"]):
+		check(t.fmake(*mode).returncode != 0,
+		      f"{' '.join(mode) or 'the build'} forgave a second error")
+
+
+@case
 def a_protobuf_header_is_written_from_its_proto(t):
 	"""Section 707. `#include "proto/shape.pb.h"' names proto/shape.proto
 	by protoc's own convention, and shape.proto imports point.proto, whose

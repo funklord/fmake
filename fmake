@@ -1589,7 +1589,8 @@ def version_fallback_text(root, rel, macro):
 	return None
 
 
-def needless_guesses(broken, wanted, closures, resolutions, tried_for):
+def needless_guesses(broken, wanted, closures, resolutions, tried_for,
+                     stubbed=()):
 	"""The failed units a mode that never links may forgive.
 
     A widening guess in no link set, none of whose names is left among a
@@ -1608,6 +1609,12 @@ def needless_guesses(broken, wanted, closures, resolutions, tried_for):
 		rel = key.partition("\0")[0]
 		if (rel not in in_sets and rel in tried_for
 		    and not set(tried_for[rel]) & open_):
+			out.add(key)
+		# And a source its own header switched off, which the build
+		# forgives (section 684): --explain and --eject exited 1 over
+		# snurra's spectrum.cpp in fuzzypickles where the build exited
+		# 0 (section 708).
+		elif rel not in in_sets and key in stubbed:
 			out.add(key)
 	return out
 
@@ -22877,7 +22884,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# 1 over the two needless guesses its plain build forgives.
 		if not skipped:
 			broken -= needless_guesses(broken, wanted, closures,
-			                           resolutions, tried_for)
+			                           resolutions, tried_for,
+			                           cfg.stubbed)
 		return 1 if broken or absent else 0
 
 	all_units = [units[r] for r in sorted(units)]
@@ -22903,7 +22911,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# mode, which does not link, cannot see it would: section 650.
 		if not skipped:
 			broken -= needless_guesses(broken, wanted, closures,
-			                           resolutions, tried_for)
+			                           resolutions, tried_for,
+			                           cfg.stubbed)
 		if rc == 0 and broken:
 			say()
 			warn(f"{len(broken)} file(s) did not compile")
@@ -22972,7 +22981,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# known from a file that did not compile.
 		if not skipped:
 			broken -= needless_guesses(broken, wanted, closures,
-			                           resolutions, tried_for)
+			                           resolutions, tried_for,
+			                           cfg.stubbed)
 		if broken:
 			say()
 			warn(f"{len(broken)} file(s) did not compile")
