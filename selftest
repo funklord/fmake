@@ -40470,6 +40470,31 @@ int main(void){ thing t; return 0; }
 
 
 @case
+def doxygens_own_commands_are_left_to_doxygen(t):
+	"""Section 712. tecnoballz's main.cc opens with a Doxygen block holding
+	`@version $Revision: 24 $' and `@date 2014-07-27'. @version is ours and
+	takes one word, so the file that roots the program stopped the tree,
+	and every file was told `@date is not a directive; did you mean
+	@data?'. Past two words a command Doxygen shares with us is Doxygen's
+	paragraph; Doxygen's own commands are no near misses. The control is
+	`@test live drivers', two words, which stays ours and refused."""
+	t.write("main.c", "/**\n * @file main.c\n * @date 2014-07-27\n"
+	        " * @version $Revision: 24 $\n * @test checks the start-up path\n"
+	        " */\nint main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"a Doxygen paragraph stopped the build: {out}")
+	check("did you mean" not in out and "takes one word" not in out,
+	      f"Doxygen's own commands were taken for ours: {out}")
+	check(os.path.isfile(os.path.join(t.dir, os.path.basename(t.dir))),
+	      f"the program was not built, or not as a program: {out}")
+	t.write("main.c", "/** @test live drivers */\nint main(void){ return 0; }\n")
+	r = t.fmake()
+	check(r.returncode != 0 and "takes one word" in r.stdout + r.stderr,
+	      f"two words stopped being refused: {r.stdout}{r.stderr}")
+
+
+@case
 def a_file_in_newer_cxx_names_the_standard(t):
 	"""Section 711. kakoune is C++20 and btop C++23, g++ 14 compiles C++17
 	unless told, and fifty files failed on `requires' and `std::ranges'

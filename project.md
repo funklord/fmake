@@ -761,6 +761,7 @@ that had been green about nothing for five commits ·
 [709. Qt 5's API under Qt 6](#709-qt-5s-api-under-qt-6)
 [710. Rerunning the Qt programs](#710-rerunning-the-qt-programs)
 [711. Newer C++ than the compiler's default](#711-newer-c-than-the-compilers-default)
+[712. Doxygen's own commands](#712-doxygens-own-commands)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52221,3 +52222,29 @@ in is its own to say, and one that compiles under both may mean different
 things in them.
 
 Case `a_file_in_newer_cxx_names_the_standard`.
+
+## 712. Doxygen's own commands
+
+From a batch of SDL games. tecnoballz's `main.cc` opens with a Doxygen block
+holding `@version $Revision: 24 $` and `@date 2014-07-27`. Section 4 reads
+directives only in Doxygen's comments and leaves its commands alone, and
+two things went past that:
+
+- **Two of ours are Doxygen's too**, `@version` and `@test`, and Doxygen's
+  take a paragraph. As ours `@version` takes one word, and in a file that
+  roots a program a second word is refused, so tecnoballz stopped. Past two
+  words a command we share with Doxygen is now its paragraph, not addressed
+  to fmake. Two words stay ours and refused: `@test live drivers` is the
+  misreading that refusal is for, and its case still passes.
+- **`@date` got "did you mean @data?"** on every file of powermanga and
+  tecnoballz. `near_directive` says that against Doxygen's documented
+  commands the edit distance alone kept them quiet, measured. That was so
+  before `@data`, which is one edit from `@date`. Doxygen's commands are a
+  list now (`DOXYGEN_COMMANDS`, 195 of them from its manual) and none is a
+  near miss.
+
+In the workspace the only `@test` or `@version` lines of more than two
+words are in two vendored copies of wpa_supplicant's `aes-internal.c`,
+`@version 3.0 (December 2000)`, which is Doxygen's.
+
+Case `doxygens_own_commands_are_left_to_doxygen`.

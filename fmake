@@ -6188,6 +6188,39 @@ def _one_edit_apart(a, b):
 	return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
 
 
+# Doxygen's own commands, from its manual. None is a near miss of ours, and
+# the measurement in `near_directive' saying none was one edit from a
+# directive stopped being true when `@data' arrived: `@date' got "did you
+# mean @data?" in every file of powermanga and tecnoballz (section 712).
+DOXYGEN_COMMANDS = frozenset("""
+a addindex addtogroup anchor arg attention author authors b brief bug c
+callergraph callgraph category cite class code collaborationgraph concept
+cond copybrief copydetails copydoc copyright date def defgroup deprecated
+details diafile dir directorygraph docbookinclude docbookonly dontinclude
+dot dotfile doxyconfig e else elseif em emoji endcode endcond
+enddocbookonly enddot endhtmlonly endif endinternal endlatexonly endlink
+endmanonly endmsc endparblock endrtfonly endsecreflist endverbatim enduml
+endxmlonly enum example exception extends f file fileinfo fn groupgraph
+headerfile hidecallergraph hidecallgraph hidecollaborationgraph
+hidedirectorygraph hideenumvalues hidegroupgraph hideincludedbygraph
+hideincludegraph hideinheritancegraph hiderefby hiderefs hideinitializer
+htmlinclude htmlonly idlexcept if ifnot image implements include
+includedbygraph includedoc includegraph includelineno ingroup
+inheritancegraph interface internal invariant latexinclude latexonly li
+line lineinfo link mainpage maninclude manonly memberof module msc mscfile
+n name namespace noop nosubgrouping note overload p package page par
+paragraph param parblock post pre private privatesection property
+protected protectedsection protocol public publicsection pure qualifier
+raisewarning ref refitem related relatedalso relates relatesalso remark
+remarks result return returns retval rtfinclude rtfonly sa secreflist
+section see short showdate showenumvalues showinitializer showrefby
+showrefs since skip skipline snippet snippetdoc snippetlineno static
+startuml struct subpage subsection subsubsection tableofcontents test
+throw throws todo tparam typedef union until var verbatim verbinclude
+version vhdlflow warning weakgroup xmlinclude xmlonly xrefitem
+""".split())
+
+
 def near_directive(name):
 	"""The directive `name` was probably meant to be, or None.
 
@@ -6216,7 +6249,7 @@ def near_directive(name):
     right trade: a rule loose enough to guess at two-letter words guesses
     badly.
     """
-	if len(name) < 3:
+	if len(name) < 3 or name in DOXYGEN_COMMANDS:
 		return None
 	hits = {DIRECTIVE_ALIAS.get(d, d) for d in DIRECTIVES
 	        if name[:3] == d[:3] and _one_edit_apart(name, d)}
@@ -6319,6 +6352,15 @@ def parse_directives(comments, where=""):
 			# comments this workspace wrote, in a house style with no
 			# kernel-doc anywhere in it, and so are the fixtures.
 			if rest.startswith(":"):
+				continue
+			# Two of ours are Doxygen's too, and Doxygen's take a
+			# paragraph: tecnoballz's main.cc says `@version $Revision:
+			# 24 $', which as ours takes one word, so a file rooting a
+			# program stopped the tree (section 712). Past two words it
+			# is the paragraph, and not addressed to fmake. Two stay ours
+			# and refused: `@test live drivers' is the misreading that
+			# refusal is for.
+			if name in DOXYGEN_COMMANDS and len(rest.split()) > 2:
 				continue
 
 			# A directive line is a command line: quotes group and a
