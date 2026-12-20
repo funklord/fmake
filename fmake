@@ -11991,7 +11991,9 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				note(f"{' and '.join(_names) if len(_names) < 3 else ', '.join(_names)}"
 				     f" {'comes' if len(_names) == 1 else 'come'} from this "
 				     f"tree's own build, which fmake does not run:")
-				for _n, _p, _l in _given:
+				# One line once, where it passes several (greed).
+				for _p, _l in dict.fromkeys((_p, _l) for _n, _p, _l
+				                            in _given):
 					note(f"   {_p}: {_l[:100]}")
 				_fill = ", ".join(f"'{n}=...'" for n in _names)
 				note(f"[project] defines = [{_fill}] in {CONF_FILE} says "
@@ -12339,6 +12341,35 @@ def macho_weak(path):
 			out.add(strings[strx:strings.find(b"\0", strx)]
 			        .decode(errors="surrogateescape"))
 	return out
+
+
+def uninitialised_everywhere(dups, failed, cfg):
+	"""Whether each definition of every duplicate is uninitialised data.
+
+    nm's `B': in .bss, so no file gave it a value. Those are what a header
+    that leaves out `extern' produces in every file that includes it, and
+    what -fcommon merges. One that has a value, or is code, is a real
+    second definition, and gets no such advice. Read again here, on the
+    way to reporting a failure, since the scan keeps names and not kinds.
+    """
+	if not dups:
+		return False
+	objs = {u.obj for _n, cl, _r, _c, _d in failed for u in cl.link
+	        if u.obj and set(dups) & set(u.strong or ())}
+	kinds = {}
+	for obj in sorted(objs):
+		try:
+			r = subprocess.run([cfg.nm, "--format=posix", obj],
+			                   capture_output=True, text=True,
+			                   errors="replace", timeout=60)
+		except (OSError, subprocess.SubprocessError):
+			return False
+		for line in r.stdout.splitlines():
+			word = line.split()
+			if len(word) >= 2 and word[0] in dups:
+				kinds.setdefault(word[0], set()).add(word[1])
+	return (set(kinds) == set(dups)
+	        and all(k == {"B"} for k in kinds.values()))
 
 
 def read_symbols(units, cfg, jobs):
@@ -23876,6 +23907,15 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				     + (f" and {len(_who) - 3} more" if len(_who) > 3
 				        else "")
 				     + ", and both are in this program")
+			if uninitialised_everywhere(_dup_here, failed, cfg):
+				# ninvaders' header says `int level;' with no extern,
+				# so every file including it defines one. C compilers
+				# merged those until gcc 10 made -fno-common the
+				# default (section 702).
+				note("every copy is data with no value, as a header "
+				     "writes `int x;' without extern: compilers merged "
+				     "those until gcc 10, and [project] cflags = "
+				     f"[\"-fcommon\"] in {CONF_FILE} still does")
 			note("nothing is missing here, so --ldflags is not the "
 			     "remedy: keep one definition out of this link -- "
 			     f"[project] exclude in {CONF_FILE}, a target's sources, "

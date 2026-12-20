@@ -751,6 +751,7 @@ that had been green about nothing for five commits ·
 [699. A directory of clashing programs](#699-a-directory-of-clashing-programs)
 [700. A tree's header named like a system one](#700-a-trees-header-named-like-a-system-one)
 [701. Two false reports, from nsnake](#701-two-false-reports-from-nsnake)
+[702. Data a header defines in every file](#702-data-a-header-defines-in-every-file)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51980,3 +51981,26 @@ changes nothing.
 
 Cases `a_header_opened_through_a_link_is_not_compiled_away` and
 `a_member_called_main_is_not_a_program`.
+
+## 702. Data a header defines in every file
+
+ninvaders' header declares its game state as `int level;`, `int aliens;`
+and ten more, with no `extern`, so every file that includes it defines
+them. C compilers put such tentative definitions in a common block and the
+linker merged them, until gcc 10 made `-fno-common` the default. Old C
+written that way now fails to link on every one of them, and fmake said
+only that each was defined twice and to keep one out.
+
+Where every copy of every duplicate is uninitialised data, nm's `B`, read
+off the objects on the way to the report, fmake adds that compilers used to
+merge these and that `[project] cflags = ["-fcommon"]` still does. A name
+given a value in two files, or a function, is a real second definition, and
+gets only the advice it had. ninvaders builds with the line.
+
+Not done by default: `-fcommon` would also merge two variables that two
+authors meant to be separate, which is what the change to gcc was for.
+
+With it, a build file line that passes two of the missing macros is shown
+once and not once for each (greed).
+
+Case `data_a_header_defines_in_every_file_names_fcommon`.

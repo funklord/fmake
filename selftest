@@ -4341,6 +4341,36 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def data_a_header_defines_in_every_file_names_fcommon(t):
+	"""Section 702. ninvaders' header says `int level;' and more, with no
+	extern, so every file including it defines them. Compilers merged
+	those until gcc 10, and the link now fails on twelve multiple
+	definitions with nothing said about why.
+
+	The advice is given only where every copy is uninitialised data, read
+	off the objects. The control is a name given a value in two files,
+	which is a real second definition."""
+	t.write("game.h", "int level;\nint ships;\n")
+	t.write("a.c", '#include "game.h"\nint a(void){ return level; }\n')
+	t.write("main.c", '#include "game.h"\nint a(void);\n'
+	        "int main(void){ return a() + ships; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	if r.returncode == 0:
+		raise Skip("this compiler still merges common symbols")
+	check("-fcommon" in out, f"the merge that used to happen was not named: {out}")
+	t.write("fmake.toml", '[project]\ncflags = ["-fcommon"]\n')
+	r = t.fmake()
+	check(r.returncode == 0, f"the advice does not work: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	t.write("game.h", "int level = 1;\nint ships;\n")
+	out = t.fmake()
+	out = out.stdout + out.stderr
+	check("both are in this program" in out and "-fcommon" not in out,
+	      f"a name with a value in two files was offered -fcommon: {out}")
+
+
+@case
 def a_header_opened_through_a_link_is_not_compiled_away(t):
 	"""Section 701. Debian's ncurses.h is a link to curses.h, and gcc's
 	depfile names curses.h, so every <ncurses.h> under an include guard was
