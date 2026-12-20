@@ -4341,6 +4341,37 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def moc_finds_a_header_a_qualified_include_names(t):
+	"""Section 704. copyq's plugin headers say
+	`Q_PLUGIN_METADATA(IID COPYQ_PLUGIN_ITEM_LOADER_ID)', a macro defined
+	in the "item/itemwidget.h" they include from src/. moc was given every
+	directory holding a header, src/item/ among them and not src/, so it
+	never saw the macro, failed to parse the class, and the build stopped.
+	It fails so on the fmake before this change."""
+	_need_qt()
+	t.write("src/item/loader.h", "#pragma once\n#include <QObject>\n"
+	        '#define ONE_LOADER_ID "org.example.loader/1"\n'
+	        "class Loader { public: virtual ~Loader() = default;"
+	        " virtual int value() const = 0; };\n"
+	        "Q_DECLARE_INTERFACE(Loader, ONE_LOADER_ID)\n")
+	t.write("plugins/one/one.h", '#pragma once\n#include "item/loader.h"\n'
+	        "#include <QObject>\nclass One final : public QObject, "
+	        "public Loader\n{\n\tQ_OBJECT\n"
+	        "\tQ_PLUGIN_METADATA(IID ONE_LOADER_ID)\n"
+	        "\tQ_INTERFACES(Loader)\npublic:\n"
+	        "\tint value() const override { return 7; }\n};\n")
+	t.write("plugins/one/one.cpp", '#include "one.h"\n')
+	t.write("main.cpp", "#include <QCoreApplication>\n"
+	        '#include "plugins/one/one.h"\n'
+	        "int main(int c, char **v){ QCoreApplication a(c, v); One o;"
+	        " return o.value() - 7; }\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"moc did not find the macro: {r.stdout}{r.stderr}")
+	check(t.run(os.path.basename(t.dir)).returncode == 0,
+	      "the program does not run")
+
+
+@case
 def a_translation_a_resource_embeds_is_made_from_its_ts(t):
 	"""Section 703. qt6ct's and sqlitebrowser's translations.qrc embed
 	`app_de.qm', which their builds make with lrelease from the

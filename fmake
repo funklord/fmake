@@ -4697,16 +4697,31 @@ def include_root_for(resolved, inc_name):
 	return left or "."
 
 
-def moc_cflags(root, hdrs, conf):
+def moc_cflags(root, hdrs, conf, scans=None):
 	"""The include path and defines moc parses with.
 
-    Best effort on purpose, and safe to be: moc runs its own preprocessor but
-    does not fail on an include it cannot resolve, so a missing -I costs an
-    unexpanded macro rather than a build error. It has to be that way, since
-    these flags are needed before the include graph exists -- what moc
-    produces is part of the tree that graph is computed over.
+    Best effort on purpose: these flags are needed before the include graph
+    exists -- what moc produces is part of the tree that graph is computed
+    over. moc does not fail on an include it cannot resolve, but a macro it
+    did not see can make what follows unparseable: copyq's
+    `Q_PLUGIN_METADATA(IID COPYQ_PLUGIN_ITEM_LOADER_ID)', defined in the
+    `"item/itemwidget.h"' its header includes, stopped the build.
+
+    So the directory a qualified include of a tree header names is given as
+    well: src/ for "item/itemwidget.h" where src/item/itemwidget.h is the
+    tree's (section 704).
     """
 	dirs = {os.path.dirname(h) for h in hdrs}
+	if scans:
+		for h in hdrs:
+			for kind, name, _l in (scans.get(h) or {}).get("incs") or ():
+				if kind != '"' or "/" not in name or name.startswith("."):
+					continue
+				tail = "/" + name
+				for other in hdrs:
+					if ("/" + other).endswith(tail):
+						dirs.add(other[:-len(tail)] if len(other) > len(name)
+						         else "")
 	dirs |= set(conf.project.get("include-dirs", []))
 	out = []
 	for d in sorted(dirs):
@@ -18801,7 +18816,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# which is section 293's fault exactly -- so the same exclusion
 		# applying to what moc READS and not to where it LOOKS was half
 		# an answer.
-		moc_flags = moc_cflags(root, gen_hdrs, conf)
+		moc_flags = moc_cflags(root, gen_hdrs, conf, scans)
 		moc_flags += moc_package_incs(root, moc_jobs, scans, pkg, cache, cfg,
 		                              moc_flags)
 		predefs = moc_predefs(root, cfg, conf, cache, args.dry_run)
@@ -30579,7 +30594,7 @@ def submodules_to_fetch(root):
 			# were present; both ejected builds have always fetched
 			# only into an empty one (section 691).
 			if holds_files(os.path.join(root, m["path"])):
-				info(f"* the submodule {m['path']} is files with no "
+				info(f"the submodule {m['path']} is files with no "
 				     f"checkout of their own: built as they are, and "
 				     f"not compared with the commit this tree names")
 				continue

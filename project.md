@@ -753,6 +753,7 @@ that had been green about nothing for five commits ·
 [701. Two false reports, from nsnake](#701-two-false-reports-from-nsnake)
 [702. Data a header defines in every file](#702-data-a-header-defines-in-every-file)
 [703. Translations a resource embeds](#703-translations-a-resource-embeds)
+[704. The directory a qualified include names, for moc](#704-the-directory-a-qualified-include-names-for-moc)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52031,3 +52032,23 @@ private headers, `<qpa/qplatformtheme.h>`, which live under a directory named
 for the Qt version and which fmake does not look in.
 
 Case `a_translation_a_resource_embeds_is_made_from_its_ts`.
+
+## 704. The directory a qualified include names, for moc
+
+copyq stopped at moc on `Parse error at "IID"`: its plugin headers say
+`Q_PLUGIN_METADATA(IID COPYQ_PLUGIN_ITEM_LOADER_ID)`, with the macro in the
+`"item/itemwidget.h"` they include from `src/`. moc runs before the include
+graph exists, so `moc_cflags` gives it every directory that holds a header.
+That has `src/item/` and not `src/`, so moc never saw the macro. Its
+docstring said a missing `-I` costs an unexpanded macro and never a failure;
+inside `Q_PLUGIN_METADATA` that is a failure, and the whole tree stopped.
+
+The directory a qualified include of a tree header names is now given too:
+`src/` for `"item/itemwidget.h"` where `src/item/itemwidget.h` is the
+tree's. copyq goes on to the questions its build answers itself: which
+platform directory, `x11/` or `dummy/`, and the optional KDE notifications.
+
+Not changed: one header that moc cannot read still stops the tree, where a
+source that does not compile stops only the programs that need it.
+
+Case `moc_finds_a_header_a_qualified_include_names`.
