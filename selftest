@@ -4341,6 +4341,151 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def a_tree_header_named_like_a_system_one_does_not_answer_angle_brackets(t):
+	"""Section 700. ninja keeps its own getopt.h in src/ for Windows, and
+	src/ went on the include path because a file elsewhere includes
+	"state.h". On Linux ninja.cc includes <getopt.h>, which then found
+	ninja's, and failed on a conflicting declaration.
+
+	The control is a tree that does include one of src/'s headers with
+	angle brackets: there src/ is an ordinary -I, and getopt.h is
+	ninja's problem again, which is the tree's to settle."""
+	if not os.path.isfile("/usr/include/getopt.h"):
+		raise Skip("no system getopt.h")
+	t.write("src/getopt.h", "#error the tree's getopt.h\n")
+	t.write("src/state.h", "int state(void);\n")
+	t.write("src/state.c", '#include "state.h"\nint state(void){ return 0; }\n')
+	t.write("tool/main.c", "#include <getopt.h>\n#include \"state.h\"\n"
+	        "int main(int c, char **v){ return getopt(c, v, \"\") > 0"
+	        " && state(); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"the tree's getopt.h answered <getopt.h>: {out}")
+	ej = t.fmake("--eject", "make")
+	check("-iquote" in ej.stdout and "-Isrc " not in ej.stdout,
+	      f"the ejected Makefile puts src/ in front of <...> again: "
+	      f"{ej.stdout[-1500:]}")
+	t.write("tool/other.c", "#include <state.h>\nint other(void){ return state(); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "the tree's getopt.h" in out,
+	      f"src/ lost its -I where something needs it: {out}")
+
+
+@case
+def a_directory_of_clashing_programs_names_them_with_their_files(t):
+	"""Section 699. re2c's test/codegen/c/loop_switch/ and
+	recursive_functions/ hold the same thirteen programs. Section 629 named
+	the first pair `loop_switch' and `recursive_functions', the second pair
+	found those names taken, and the tree was refused.
+
+	A directory more than one clashing stem would be named after names none
+	of them: `loop_switch_basic'. The control is a pair alone in their
+	directories, still named after them."""
+	for d in ("gen/loop_switch", "gen/recursive"):
+		for n in ("basic", "fill"):
+			t.write(f"{d}/{n}.c", "int main(void){ return 0; }\n")
+	t.write("one/probe.c", "int main(void){ return 0; }\n")
+	t.write("two/probe.c", "int main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"the tree was refused: {out}")
+	# `one' is a directory here, so its program takes the project's name
+	# in front, as section 677 has it.
+	proj = os.path.basename(t.dir)
+	for name in ("loop_switch_basic", "recursive_fill", f"{proj}_one",
+	             f"{proj}_two"):
+		check(os.path.isfile(os.path.join(t.dir, name)),
+		      f"no program {name}: {out}")
+	check(not os.path.exists(os.path.join(t.dir, "loop_switch")),
+	      f"a directory shared by two stems named one of them: {out}")
+
+
+@case
+def a_fuzz_driver_does_not_stop_the_programs_beside_it(t):
+	"""Section 698. lz4's ossfuzz/ holds twelve libFuzzer targets and one
+	driver with a main() that calls whichever is linked, and fmake refused
+	the whole tree over which one, leaving lz4 itself unbuilt.
+
+	The driver is set aside with a line, and the program builds. The
+	control is the driver asked for by name, which is still refused with
+	the reason: that question is real, and only about it."""
+	t.write("main.c", "int main(void){ return 0; }\n")
+	for n in ("a", "b"):
+		t.write(f"fuzz/{n}.c", "#include <stddef.h>\n#include <stdint.h>\n"
+		        "int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)"
+		        "{ (void)d; return (int)n * 0; }\n")
+	t.write("fuzz/driver.c", "#include <stddef.h>\n#include <stdint.h>\n"
+	        "int LLVMFuzzerTestOneInput(const uint8_t *, size_t);\n"
+	        "int main(void){ return LLVMFuzzerTestOneInput(0, 0); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"the tree was refused over its driver: {out}")
+	check("driver not built: it runs libFuzzer targets" in out,
+	      f"the driver was left out without a word: {out}")
+	r = t.fmake("driver")
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "defined by more than one file" in out,
+	      f"the driver asked for by name was not refused: {out}")
+
+
+@case
+def a_fragment_a_header_also_includes_is_still_owed(t):
+	"""Section 698. lz4hc.c includes lz4.c with LZ4_COMMONDEFS_ONLY defined,
+	for its constants alone, and the compressor was never compiled: the
+	last resort of section 634 waits for every includer to be compiled, and
+	one of lz4.c's is a header, which never is.
+
+	The control is the same tree without the header, which built before.
+	And the fragment a header alone includes, as cJSON's tests/common.h
+	includes cJSON.c, is owed as much: nothing else can deliver it."""
+	t.write("lib.c", "static int common(void){ return 1; }\n"
+	        "#ifndef COMMON_ONLY\nint whole(void){ return common() + 1; }\n"
+	        "#endif\n")
+	t.write("part.c", '#define COMMON_ONLY\n#include "lib.c"\n'
+	        "int part(void){ return common(); }\n")
+	t.write("main.c", "int part(void); int whole(void);\n"
+	        "int main(void){ return part() + whole() - 3; }\n")
+	prog = os.path.basename(t.dir)
+	r = t.fmake()
+	check(r.returncode == 0 and t.run(prog).returncode == 0,
+	      f"the control does not build: {r.stdout}{r.stderr}")
+	t.write("helper.h", '#include "lib.c"\n')
+	shutil.rmtree(os.path.join(t.dir, ".fmake"))
+	os.unlink(os.path.join(t.dir, prog))
+	r = t.fmake()
+	check(r.returncode == 0 and t.run(prog).returncode == 0,
+	      f"a header including the fragment kept it from being compiled: "
+	      f"{r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "part.c"))
+	t.write("main.c", "int whole(void);\nint main(void){ return whole() - 2; }\n")
+	shutil.rmtree(os.path.join(t.dir, ".fmake"))
+	os.unlink(os.path.join(t.dir, prog))
+	r = t.fmake()
+	check(r.returncode == 0 and t.run(prog).returncode == 0,
+	      f"a fragment only a header includes was not compiled: "
+	      f"{r.stdout}{r.stderr}")
+
+
+@case
+def an_nm_is_not_blamed_for_what_a_failed_compile_left(t):
+	"""Section 698. jpegoptim failed on its main file, and what did compile
+	was getopt.c and getopt1.c, whose code is all behind #ifdef _LIBC: two
+	objects with no symbols, and fmake said its nm read none and to check
+	it. With a file that did not compile, that is no sign of a broken nm."""
+	for n in ("a", "b"):
+		t.write(f"{n}.c", "#ifdef NEVER\nint main(void){ return 0; }\n#endif\n")
+	t.write("main.c", "#include <no_such_header_here.h>\n"
+	        "int main(void){ return 0; }\n")
+	out = t.fmake()
+	out = out.stdout + out.stderr
+	check("No such file" in out or "not found" in out,
+	      f"the fixture did not fail where it should: {out}")
+	check("read no symbols" not in out,
+	      f"nm was blamed for two empty objects: {out}")
+
+
+@case
 def a_function_a_feature_macro_declares_says_so(t):
 	"""Section 697. st and foot call wcwidth() with <wchar.h> included, and
 	glibc declares it there only for a program that asks: `implicit
@@ -4401,7 +4546,9 @@ def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
 	        ("meson.build", "project('x', 'c')\nc = configuration_data()\n"
 	         "c.set_quoted('APP_WORD', 'hi')\n", 3),
 	        ("configure.ac", "AC_INIT([x],[1])\n"
-	         "AC_DEFINE([APP_WORD], [\"hi\"], [the word])\n", 2)):
+	         "AC_DEFINE([APP_WORD], [\"hi\"], [the word])\n", 2),
+	        ("configure.ac", "AC_INIT([x],[1])\n"
+	         "AC_DEFINE(APP_WORD, \"hi\", [the word])\n", 2)):
 		out = said_with(name, text)
 		check(f"{name}:{line}: " in out and "APP_WORD comes from this "
 		      "tree's own build" in out,

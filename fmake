@@ -10337,7 +10337,10 @@ def _build_file_define(name, root, blame):
 	word = r"(?<![\w{($])" + re.escape(name) + r"(?!\w)"
 	passed = r"-D[ \t]*[\"']?" + re.escape(name) + r"(?!\w)"
 	cmake = passed + r"|\w*compile_definitions?\w*\b[^)]*?" + word
-	autoconf = r"^[ \t]*AC_DEFINE(?:_UNQUOTED)?\(\[?" + word
+	# The bare name here: `AC_DEFINE(YAML_VERSION_STRING, ...)' puts the
+	# bracket `word' refuses, for `$(VERSION)', right before it (libyaml).
+	autoconf = (r"^[ \t]*AC_DEFINE(?:_UNQUOTED)?\([ \t]*\[?"
+	            + re.escape(name) + r"(?!\w)")
 	if name in _AC_INIT_NAMES:
 		autoconf += r"|^[ \t]*AC_INIT\("
 	template = r"^[ \t]*#[ \t]*(?:undef|\w*define\w*)[ \t]+" + word
@@ -10366,7 +10369,11 @@ def _build_file_define(name, root, blame):
 			continue
 		for files, flags, pat in tests:
 			for f in names:
+				# `Makefile.linux' beside `Makefile.bsd' is how entr
+				# keeps one per system.
 				if not any(f == x or x.startswith(".") and f.endswith(x)
+				           or x.startswith(("Makefile", "makefile"))
+				           and f.startswith(x + ".")
 				           for x in files):
 					continue
 				path = os.path.join(root, d, f)
@@ -16343,6 +16350,18 @@ def name_after_directories(targets, conf):
 		inferred.setdefault(t.name, []).append(t)
 	taken = {t.name for t in targets}
 	said = []
+	# How many clashing stems would give each directory's name. re2c's
+	# test/codegen/c/loop_switch/ holds basic.c, fill_1.c and eleven more
+	# that recursive_functions/ holds too: the first stem took the names
+	# `loop_switch' and `recursive_functions', the second found them
+	# taken, and the tree was refused (section 699). A name more than one
+	# stem would get names neither of them.
+	offered = {}
+	for old, group in inferred.items():
+		if len(group) > 1:
+			for t in group:
+				d = directory_name(t.rel)
+				offered[d] = offered.get(d, 0) + 1
 	for old, group in sorted(inferred.items()):
 		# Programs only. A library's name is an interface -- `-lname',
 		# its `.pc', what a consumer links -- and a module's is what loads
@@ -16356,6 +16375,8 @@ def name_after_directories(targets, conf):
 			            or any(a != old and a in taken for a in alts)
 			            or any(conf.target(a) for a in alts))
 		alts = [directory_name(t.rel) for t in group]
+		if any(offered.get(a, 0) > 1 for a in alts):
+			alts = [None]
 		if not usable(alts):
 			# Section 668: per-module test directories. fuzznet has
 			# `media/test/decode_test.c' and `qr/test/decode_test.c', whose
@@ -16365,6 +16386,11 @@ def name_after_directories(targets, conf):
 			# halves: `media_decode_test', where `media' alone would name
 			# a test after the library it tests.
 			alts = [module_qualified_name(t.rel, old) for t in group]
+		if not usable(alts):
+			# And the directory joined to the stem, where a directory
+			# holds several of them: `loop_switch_basic'.
+			alts = [f"{directory_name(t.rel)}_{old}"
+			        if directory_name(t.rel) else None for t in group]
 		if not usable(alts):
 			continue                    # the refusal says what to do
 		for t, alt in zip(group, alts):
@@ -20071,6 +20097,27 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		     f"name as the #include writes it, such as 'android/log.h'")
 	base_incflags = ["-I" + os.path.join(root, d) if d != "." else "-I" + root
 	                 for d in kept_incdirs]
+	# A directory holding a header that shares a system header's name, and
+	# that nothing includes with angle brackets, is a place for quoted
+	# includes only. ninja's src/ is on the path because a fuzzer outside
+	# it includes "state.h", and src/ also holds ninja's own getopt.h for
+	# Windows, which then answered ninja.cc's `#include <getopt.h>' on
+	# Linux (section 700). `-iquote' finds every "x.h" the `-I' did.
+	_angled = {n for sc in scans.values()
+	           for k, n, _l in sc.get("incs") or () if k == "<"}
+	_sysinc = cfg.sysincdirs
+	for _i, _d in enumerate(kept_incdirs):
+		_full = os.path.join(root, _d) if _d != "." else root
+		_mine = {os.path.relpath(h, _d) if _d != "." else h for h in hdrs
+		         if _d == "." or h.startswith(_d + "/")}
+		_shadow = {n for n in _mine if n in _angled
+		           and any(os.path.isfile(os.path.join(sd, n))
+		                   for sd in _sysinc)}
+		if _shadow and not (_mine & _angled) - _shadow:
+			base_incflags[_i] = "-iquote" + _full
+			vinfo(f"{_d}/ holds {', '.join(sorted(_shadow))}, a system "
+			      f"header's name, and nothing includes its headers with "
+			      f"<>: it is searched for \"...\" includes only")
 	# The same set `install_subpath' reads, recorded where it is known --
 	# and `[project] include-dirs' with it, which is NOT in `proj.incdirs':
 	# that set is what the include graph inferred, and a directory stated
@@ -21001,7 +21048,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# a two-file tree whose second file joins through widening gives
 		# one object and the check wants more than one. A header-paired
 		# pair is the smallest tree that reaches it.
-		if (not args.dry_run and len(_read) > 1
+		# And not where a file failed to compile: what is left may be
+		# the empty ones alone, as jpegoptim's getopt.c and getopt1.c
+		# are, whose code is all behind #ifdef _LIBC (section 698).
+		if (not args.dry_run and len(_read) > 1 and not broken
 		        and not any(u.undef or u.strong or u.weak
 		                    for u in _read)):
 			warn_once(
@@ -21493,10 +21543,18 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
             part's symbols."""
 			out = []
 			for _f, _incs in sorted(fragments.items()):
+				# The sources among them: a header is compiled only as
+				# part of whatever includes it, so waiting for one waited
+				# for ever. lz4's ossfuzz/fuzz_helpers.h includes lz4.c,
+				# and lz4.c was never compiled (section 698).
+				_srcs = [i for i in _incs
+				         if os.path.splitext(i)[1] not in HDR_EXTS]
+				# None at all is owed too: cJSON.c is included by
+				# tests/common.h alone, and was never compiled.
 				if (_f in units or _f in fragments_retried
 				        or _f not in scans
 				        or not all(i in units and units[i].strong is not None
-				                   for i in _incs)):
+				                   for i in _srcs)):
 					continue
 				# Through symbol_tokens, as widening matches: SDCC and Mach-O
 				# spell `rv3028_get_time' as `_rv3028_get_time'.
@@ -21740,6 +21798,25 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# failure mode that fmake owed an explanation for.
 	blamed_unlisted = set()
 
+	# A driver for libFuzzer's targets has a main() of its own and calls
+	# the one function every target defines, so it cannot be told which
+	# target it is for: lz4's ossfuzz/ has twelve and one driver. That is
+	# a question about the driver and about nothing else, and refusing the
+	# tree for it left lz4 itself unbuilt (section 698). It is set aside
+	# with a line, unless the build names it.
+	_drivers = [t for t, cl in closures.items()
+	            if t in wanted and not t.conf
+	            and t.name not in (args.targets or ())
+	            and any(sym == "LLVMFuzzerTestOneInput"
+	                    for sym, _p in cl.ambiguous)]
+	if _drivers and len(_drivers) < len(wanted):
+		for t in _drivers:
+			wanted.remove(t)
+			del closures[t]
+		info(f"{', '.join(t.name for t in _drivers)} not built: "
+		     f"{'it runs' if len(_drivers) == 1 else 'they run'} libFuzzer "
+		     f"targets, and more than one file here is one; a "
+		     f"{tgt_section(_drivers[0].name)} with its sources builds it")
 	trouble = [(t, sym, providers) for t, cl in closures.items()
 	           for sym, providers in cl.ambiguous]
 	if trouble:

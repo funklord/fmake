@@ -747,6 +747,9 @@ that had been green about nothing for five commits ·
 [695. A Wayland protocol's header names its XML](#695-a-wayland-protocols-header-names-its-xml)
 [696. A library with no .pc is a build dependency too](#696-a-library-with-no-pc-is-a-build-dependency-too)
 [697. A function only a feature macro declares](#697-a-function-only-a-feature-macro-declares)
+[698. lz4: a fuzz driver, a fragment a header includes, and nm](#698-lz4-a-fuzz-driver-a-fragment-a-header-includes-and-nm)
+[699. A directory of clashing programs](#699-a-directory-of-clashing-programs)
+[700. A tree's header named like a system one](#700-a-trees-header-named-like-a-system-one)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51865,3 +51868,91 @@ it. It changes which functions some names mean, `strerror_r` and `basename`
 among them, so it is the program's to choose.
 
 Case `a_function_a_feature_macro_declares_says_so`.
+
+## 698. lz4: a fuzz driver, a fragment a header includes, and nm
+
+Three faults from a second batch of thirty programs out of Debian's archive.
+
+**A libFuzzer driver refused the whole tree.** lz4's `ossfuzz/` holds twelve
+fuzz targets, each defining `LLVMFuzzerTestOneInput`, and a driver whose
+`main()` calls it. Which one the driver is for is a real question, and fmake
+asked it, and stopped, and built nothing: lz4 and its examples were not
+built for want of an answer about the driver. The name is libFuzzer's fixed
+entry point, so a program that is ambiguous about that symbol alone is set
+aside with a line, unless the build names it, and then it is refused as
+before. Other ambiguities still stop the tree. This one is set aside only
+because the name says what the program is.
+
+**A fragment that a header includes was never compiled.** `lz4hc.c`
+includes `lz4.c` with `LZ4_COMMONDEFS_ONLY` defined, for its constants. So
+the compressor is not in `lz4hc.o`, and section 634's last resort is there
+for exactly that. It waits until every includer is compiled, and one of
+`lz4.c`'s includers is `ossfuzz/fuzz_helpers.h`, which never is. Only the
+sources among the includers are waited for now, and a fragment that only
+headers include is owed as soon as nothing else delivers it: cJSON's
+`tests/common.h` includes `cJSON.c`, and cJSON's programs did not link.
+lz4cli builds, and compresses and decompresses, and cJSON's build.
+
+**nm was blamed for two empty objects.** jpegoptim's main file failed to
+compile, and what did compile was `getopt.c` and `getopt1.c`, whose code is
+all behind `#ifdef _LIBC`. The check that nm read nothing from every object
+is not made where a file failed: what is left is no sample of the tree.
+
+Of the first twenty of the thirty, tree, xxhash, bastet and optipng built
+before these fixes, and lz4, cJSON and ninja (section 700) build after them.
+dos2unix, jpegoptim, picocom, jo, entr and libyaml stop on a macro section
+693 points at. The autoconf form `AC_DEFINE(NAME, ...)`, without brackets,
+was not found until this section: the pattern refused a `(` before the
+name, as it does for `$(VERSION)`. stockfish stops on a network file its
+build downloads, and duktape on three copies of `duktape.h` in three
+distributions of itself, which fmake names.
+
+Cases `a_fuzz_driver_does_not_stop_the_programs_beside_it`,
+`a_fragment_a_header_also_includes_is_still_owed` and
+`an_nm_is_not_blamed_for_what_a_failed_compile_left`.
+
+## 699. A directory of clashing programs
+
+re2c's `test/codegen/c/loop_switch/` and `recursive_functions/` each hold
+the same thirteen programs, `basic.c` and `fill_1.c` among them, and the
+tree was refused for thirteen repeated names. Section 629 names clashing
+programs after their directories, one stem at a time: `basic` took
+`loop_switch` and `recursive_functions`, `fill_1` found them taken, and
+from there every pair was refused.
+
+A directory name that more than one clashing stem would take is not given
+to any of them now, and such programs are named after the directory and
+the file, `loop_switch_basic`, as a third guess after section 668's. It is
+said like the other two, with the stanza that settles it. A pair alone in
+their directories is named after them as before.
+
+This is a naming guess and does not touch section 411's question, whether
+a bare build should refuse over programs it does not build. Every one of
+these is a test, and with the names settled re2c's build goes on to a real
+ambiguity: two definitions of a lexer, the bootstrap copy and the one its
+build generates.
+
+Case `a_directory_of_clashing_programs_names_them_with_their_files`.
+
+## 700. A tree's header named like a system one
+
+ninja keeps its own `getopt.h` in `src/`, for Windows, and on Linux
+`ninja.cc` includes `<getopt.h>`. `src/` was on the include path of every
+unit, because `misc/manifest_fuzzer.cc` includes `"state.h"` from there, so
+`-Isrc` came before the system's directories and ninja's `getopt.h` answered
+the angle-bracket include. g++ stopped on a conflicting declaration of
+`getopt`.
+
+A directory holding a header that has a system header's name, where some
+file includes that name in angle brackets and nothing includes any of the
+directory's headers that way, is now given with `-iquote` and not `-I`.
+`-iquote` serves every quoted include the `-I` did, in the same order, and
+is not searched for `<...>`. Both ejected files carry it, as section 622
+made them do for the moc directory. Where something does include one of the
+directory's headers in angle brackets, the `-I` stays and the clash is the
+tree's. ninja 1.13.2 builds and runs from its tarball.
+
+With it, section 693's search reads `Makefile.linux` and its kind: entr
+keeps a makefile per system, and its `RELEASE` is passed in them.
+
+Case `a_tree_header_named_like_a_system_one_does_not_answer_angle_brackets`.
