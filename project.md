@@ -750,6 +750,7 @@ that had been green about nothing for five commits ·
 [698. lz4: a fuzz driver, a fragment a header includes, and nm](#698-lz4-a-fuzz-driver-a-fragment-a-header-includes-and-nm)
 [699. A directory of clashing programs](#699-a-directory-of-clashing-programs)
 [700. A tree's header named like a system one](#700-a-trees-header-named-like-a-system-one)
+[701. Two false reports, from nsnake](#701-two-false-reports-from-nsnake)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51956,3 +51957,26 @@ With it, section 693's search reads `Makefile.linux` and its kind: entr
 keeps a makefile per system, and its `RELEASE` is passed in them.
 
 Case `a_tree_header_named_like_a_system_one_does_not_answer_angle_brackets`.
+
+## 701. Two false reports, from nsnake
+
+nsnake's build said two things that were not so. Both were there before
+this run's sections, and both came on a build that succeeded as well.
+
+**`<ncurses.h>` was "behind a conditional the preprocessor did not take"**,
+four times, each an include guard. Debian's `ncurses.h` is a link to
+`curses.h`, and gcc's depfile gives `curses.h`, so the test that the header
+was opened, a match on the name's tail, never matched. It compares the
+files' real paths now as well, for a source's includes and for a tree
+header's. The third use, for a pkg-config proposal, matches its paths a
+different way and was left alone.
+
+**`Layout.cpp looked like it defined main()`.** `Layout::Layout(...) :`
+then `main(NULL)` then the body's `{`: a member called `main`, initialised.
+The object settled it, as section 206's mirage does, but the warning came
+every build. A `main(...)` preceded by `:` or `,` is not taken for a
+definition (`defines_main`). Over the workspace's 18,546 tracked files this
+changes nothing.
+
+Cases `a_header_opened_through_a_link_is_not_compiled_away` and
+`a_member_called_main_is_not_a_program`.

@@ -4341,6 +4341,51 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def a_header_opened_through_a_link_is_not_compiled_away(t):
+	"""Section 701. Debian's ncurses.h is a link to curses.h, and gcc's
+	depfile names curses.h, so every <ncurses.h> under an include guard was
+	reported as behind a conditional the preprocessor did not take -- on
+	nsnake's every build, and on one that linked ncurses and succeeded.
+
+	The control is the same include under a feature switch nobody set,
+	which is the advisory's own case."""
+	if not os.path.islink("/usr/include/ncurses.h"):
+		raise Skip("no ncurses.h that is a link here")
+	t.write("c.hpp", "#ifndef C_H\n#define C_H\n#include <ncurses.h>\n#endif\n")
+	t.write("main.cpp", '#include "c.hpp"\nint main(){ initscr(); return 0; }\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"the fixture does not build: {out}")
+	check("behind a conditional" not in out,
+	      f"a header opened as curses.h read as compiled away: {out}")
+	t.write("d.hpp", "#ifdef WITH_CURSES\n#include <ncurses.h>\n#endif\n")
+	t.write("main.cpp", '#include "d.hpp"\nint main(){ return 0; }\n')
+	out = t.fmake()
+	out = out.stdout + out.stderr
+	check("d.hpp:2: ncurses.h" in out,
+	      f"the advisory no longer speaks where it should: {out}")
+
+
+@case
+def a_member_called_main_is_not_a_program(t):
+	"""Section 701. nsnake's Layout constructor initialises a member called
+	main, `: main(NULL)' and then the body's brace, and every build said
+	Layout.cpp looked like it defined main(). The control is the program
+	beside it, whose main() is found."""
+	t.write("layout.cpp", "struct W {};\nstruct Layout { W *main; Layout(); };\n"
+	        "Layout::Layout() :\n\tmain(nullptr)\n{\n}\n"
+	        "Layout *make_layout() { return new Layout; }\n")
+	t.write("app.cpp", "struct Layout;\nLayout *make_layout();\n"
+	        "int main() { return make_layout() == nullptr; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and "looked like it defined main" not in out,
+	      f"a member's initialiser was taken for main(): {out}")
+	check(os.path.isfile(os.path.join(t.dir, "app")),
+	      f"the program beside it was not built: {out}")
+
+
+@case
 def a_tree_header_named_like_a_system_one_does_not_answer_angle_brackets(t):
 	"""Section 700. ninja keeps its own getopt.h in src/ for Windows, and
 	src/ went on the include path because a file elsewhere includes

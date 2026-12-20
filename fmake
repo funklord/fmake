@@ -1451,6 +1451,21 @@ RE_MAIN = re.compile(r'(?:^|[;}\s])main[ \t\n]*\((?:[^;{)]*\)'
                      r'[ \t\n]*\)(?:[ \t\n]*[^\W\d][\w \t\n*\[\],]*;)+'
                      r'[ \t\n]*\{)', re.M)
 
+def defines_main(code):
+	"""Whether RE_MAIN finds a main() that is not a member's initialiser.
+
+    nsnake's `Layout::Layout(...) :' puts `main(NULL)' and a brace on the
+    next two lines, a member called main and the constructor's body, and
+    every build said Layout.cpp looked like a program. A definition is
+    never preceded by `:' or `,'.
+    """
+	for m in RE_MAIN.finditer(code):
+		before = code[:m.start() + (0 if m.group(0)[:1] == "m" else 1)]
+		if before.rstrip()[-1:] not in (":", ","):
+			return True
+	return False
+
+
 # Windows has three more spellings of main(), and `_tmain' and `_tWinMain'
 # are tchar.h's macros for them. A scan of its own rather than more words in
 # RE_MAIN: on every other OS these are ordinary names, so the OS has to be
@@ -1909,7 +1924,7 @@ def scan_source(path):
 	    # three in a dozen places.
 	    "inc_guards": inc_guards,
 	    "has_main": rust_main if lang.unit == "crate" else
-	                bool(RE_MAIN.search(code)
+	                bool(defines_main(code)
 	                     or RE_MACRO_MAIN.search(code)),
 	    "win_main": bool(RE_WIN_MAIN.search(code)),
 	    # The crate's `mod' declarations: [name, explicit path or None].
@@ -15524,7 +15539,7 @@ def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
     not Android. The scan records which conditions each include sat
     under; one naming a platform or an architecture is not a feature.
     """
-	out, seen = [], set()
+	out, seen, real_deps = [], set(), {}
 	for u in cl.link:
 		deps = opened.get(u.rel)
 		if deps is None:
@@ -15541,8 +15556,17 @@ def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
 			tail = "/" + name.replace(os.sep, "/")
 			if any(d.endswith(tail) for d in deps):
 				continue
-			if not any(os.path.isfile(os.path.join(d, name))
-			           for d in incdirs):
+			here = [os.path.join(d, name) for d in incdirs
+			        if os.path.isfile(os.path.join(d, name))]
+			if not here:
+				continue
+			# Opened under the name it links to: Debian's ncurses.h is a
+			# link to curses.h, which is the name gcc's depfile gives, so
+			# every guarded `#include <ncurses.h>' read as compiled away
+			# (nsnake, section 701).
+			if u.rel not in real_deps:
+				real_deps[u.rel] = {os.path.realpath(d) for d in deps}
+			if any(os.path.realpath(h) in real_deps[u.rel] for h in here):
 				continue
 			seen.add(key)
 			out.append((f"{u.rel}:{line}", name))
@@ -15587,8 +15611,15 @@ def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
 			tail = "/" + name.replace(os.sep, "/")
 			if any(d.endswith(tail) for d in deps):
 				continue
-			if not any(os.path.isfile(os.path.join(d, name))
-			           for d in incdirs):
+			here = [os.path.join(d, name) for d in incdirs
+			        if os.path.isfile(os.path.join(d, name))]
+			if not here:
+				continue
+			# By the file, as above: nsnake's guarded headers each
+			# include <ncurses.h>, opened as curses.h.
+			if rel not in real_deps:
+				real_deps[rel] = {os.path.realpath(d) for d in deps}
+			if any(os.path.realpath(h) in real_deps[rel] for h in here):
 				continue
 			seen.add(key)
 			out.append((f"{rel}:{line}", name))
