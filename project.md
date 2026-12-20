@@ -755,6 +755,7 @@ that had been green about nothing for five commits ·
 [703. Translations a resource embeds](#703-translations-a-resource-embeds)
 [704. The directory a qualified include names, for moc](#704-the-directory-a-qualified-include-names-for-moc)
 [705. A header moc cannot read](#705-a-header-moc-cannot-read)
+[706. Qt's private headers](#706-qts-private-headers)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52070,3 +52071,25 @@ moc again. Where nothing links the class the build succeeds, with the
 warning above it.
 
 Case `a_header_moc_cannot_read_stops_only_what_links_it`.
+
+## 706. Qt's private headers
+
+qt6ct includes `<qpa/qplatformtheme.h>` and `<qpa/qplatformthemefactory_p.h>`,
+QtGui's private headers. They live in `QtGui/6.8.2/QtGui/`, a directory
+named for Qt's version that no `.pc` file names, so they were on no include
+path, and section 15's sweep of Qt's examples had recorded the same of
+`rhi/qrhi.h`.
+
+A program that includes one has chosen Qt's private API, which CMake asks
+for as `Qt6::GuiPrivate`. Where the public lookup finds nothing, a header
+under a Qt module's version directory is that module's, and the build is
+given the two directories the private target adds, and QtCore's two as
+well, since every private target in Qt depends on CorePrivate. Both
+spellings are found, `<qpa/x.h>` and the module-qualified
+`<QtGui/private/x_p.h>`. qt6ct builds from its tarball.
+
+With it, a snapshot's directory, `qt6ct-0.11-<commit>`, names the program
+`qt6ct` as section 694's releases do. A directory of a commit alone,
+`nsxiv-d4be2ca`, is still taken as it is.
+
+Case `a_qt_private_header_is_found_under_the_version`.

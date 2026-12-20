@@ -565,6 +565,8 @@ def an_unpacked_release_is_named_without_its_version(t):
 	be the third exercise, and two names whose digits are their own."""
 	for made, want in (("vis-0.9", "vis"), ("2048-Qt-0.1.6", "2048-Qt"),
 	                   ("fmake-1.01-018", "fmake"), ("x_1.2rc1", "x"),
+	                   ("qt6ct-0.11-00823e41aa60e8fe266d5aee328e82ad1ad94348",
+	                    "qt6ct"), ("nsxiv-d4be2ca", "nsxiv-d4be2ca"),
 	                   ("exercise-3", "exercise-3"), ("lua5.4", "lua5.4"),
 	                   ("qt-6.5-demo", "qt-6.5-demo")):
 		t.write(f"{made}/main.c", "int main(void){ return 0; }\n")
@@ -4338,6 +4340,30 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 	out = t.fmake().stdout
 	check("defined by no file in this tree" not in out,
 	      f"a tree with no VERSION file was told what its version is: {out}")
+
+
+@case
+def a_qt_private_header_is_found_under_the_version(t):
+	"""Section 706. qt6ct includes <qpa/qplatformtheme.h>, QtGui's private
+	header, which sits under QtGui/6.8.2/QtGui where no .pc file points.
+	A program that includes one has chosen Qt's private API, as CMake's
+	Qt6::GuiPrivate does, and gets the directories that target adds. The
+	qualified spelling is found too. Fails on the fmake before this."""
+	_need_qt()
+	t.write("main.cpp", "#include <QCoreApplication>\n"
+	        "#include <QtCore/private/qobject_p.h>\n"
+	        "#include <private/qcoreapplication_p.h>\n"
+	        "int main(int c, char **v){ QCoreApplication a(c, v);"
+	        " return QObjectPrivate::get(&a) == nullptr; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	if r.returncode != 0 and "qobject_p.h: No such file" in out and not any(
+	        glob.glob("/usr/include/*/qt6/QtCore/*/QtCore/private/qobject_p.h")
+	        + glob.glob("/usr/include/qt6/QtCore/*/QtCore/private/qobject_p.h")):
+		raise Skip("Qt's private headers are not installed")
+	check(r.returncode == 0, f"a private header was not found: {out}")
+	check(t.run(os.path.basename(t.dir)).returncode == 0,
+	      "the program does not run")
 
 
 @case

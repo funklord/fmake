@@ -15045,11 +15045,51 @@ class PkgConfig:
 			if hits:
 				inc, mod = _preferred_qt(hits, self.qt_order)
 				module = _deepest_owner(incdirs, inc, name, mod)
+		private = []
+		if module is None:
+			module, private = self._qt_private(name)
 		got = self.flags(module) if module else None
 		store[key] = (None if got is None else
-		              [module, self._consumer_flags(module, got[0]), got[1],
-		               self._dirs.get(module, [])])
+		              [module, self._consumer_flags(module, got[0]) + private,
+		               got[1], self._dirs.get(module, [])])
 		return store[key]
+
+	def _qt_private(self, name):
+		"""(module, -I flags) for one of Qt's private headers, or (None, []).
+
+        `<qpa/qplatformtheme.h>' is QtGui's, under QtGui/6.8.2/QtGui/,
+        a directory named for Qt's version that no .pc names: a program
+        that includes one has chosen Qt's private API, as CMake's
+        Qt6::GuiPrivate does, and gets the same two directories that
+        target adds. qt6ct includes several (section 706).
+        """
+		hits = []
+		for inc, mod in self.by_includedir().items():
+			mine = os.path.basename(inc.rstrip("/"))
+			if not mine.startswith("Qt") or not mod.startswith(self.qt_order):
+				continue
+			try:
+				vers = [v for v in os.listdir(inc)
+				        if re.fullmatch(r"\d+\.\d+\.\d+", v)]
+			except OSError:
+				continue
+			for v in vers:
+				# `<qpa/x.h>' under QtGui/6.8.2/QtGui, and the qualified
+				# `<QtGui/private/x_p.h>' under QtGui/6.8.2.
+				if (os.path.isfile(os.path.join(inc, v, mine, name))
+				        or name.startswith(mine + "/")
+				        and os.path.isfile(os.path.join(inc, v, name))):
+					hits.append((inc, mod, v, mine))
+		if not hits:
+			return None, []
+		inc, mod, v, mine = sorted(hits)[0]
+		flags = ["-I" + os.path.join(inc, v), "-I" + os.path.join(inc, v, mine)]
+		# Every module's private headers include QtCore's, as every
+		# private target in Qt's CMake depends on CorePrivate.
+		core = os.path.join(os.path.dirname(inc.rstrip("/")), "QtCore", v)
+		if mine != "QtCore" and os.path.isdir(core):
+			flags += ["-I" + core, "-I" + os.path.join(core, "QtCore")]
+		return mod, flags
 
 	def by_includedir(self):
 		"""Map an include directory to the module that owns it.
@@ -30425,7 +30465,7 @@ _TREE_NAME = {}
 # version has a dot in it. `exercise-3' may well be the third exercise.
 RE_RELEASE_DIR = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9_+.-]*?)[-_]v?\d+(?:\.\d+)+(?:[a-z~+][a-z0-9.~+]*)?"
-    r"(?:-(?:\d+|(?:rc|alpha|beta|pre)[.-]?\d*))?")
+    r"(?:-(?:\d+|(?:rc|alpha|beta|pre)[.-]?\d*))?(?:-g?[0-9a-f]{7,40})?")
 
 
 def tree_name(root):
