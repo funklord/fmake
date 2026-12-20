@@ -762,6 +762,7 @@ that had been green about nothing for five commits ·
 [710. Rerunning the Qt programs](#710-rerunning-the-qt-programs)
 [711. Newer C++ than the compiler's default](#711-newer-c-than-the-compilers-default)
 [712. Doxygen's own commands](#712-doxygens-own-commands)
+[713. LXQt and KDE programs](#713-lxqt-and-kde-programs)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52259,3 +52260,24 @@ words are in two vendored copies of wpa_supplicant's `aes-internal.c`,
 `@version 3.0 (December 2000)`, which is Doxygen's.
 
 Case `doxygens_own_commands_are_left_to_doxygen`.
+
+## 713. LXQt and KDE programs
+
+A batch of ten, most of which want LXQt's or KDE Frameworks' libraries,
+which this machine does not have and fmake names as missing headers.
+
+**CMake's export header.** qtermwidget includes `qtermwidget_export.h`,
+which `generate_export_header(qtermwidget)` writes, and fmake said to
+install a package for it. Section 679's search for what writes a missing
+header knows the call now: by default it writes `<target>_export.h`, and
+`EXPORT_FILE_NAME` names any other.
+
+**Not done: juffed is refused whole.** Two of its plugins each have a
+`ManageDlg.ui`, and fmake writes uic's output into one flat directory, so
+`#include "ui_ManageDlg.h"` cannot be told apart and the tree stops.
+CMake's AUTOUIC writes a directory per target. fmake would need an output
+directory for each `.ui`'s directory, and `-iquote` for that directory on
+every unit that reaches the header naming it. Recorded rather than built:
+one tree of the forty Qt programs tried has the shape.
+
+Case `cmakes_export_header_is_the_trees_own`.

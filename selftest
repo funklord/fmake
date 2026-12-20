@@ -40483,6 +40483,26 @@ int main(void){ thing t; return 0; }
 
 
 @case
+def cmakes_export_header_is_the_trees_own(t):
+	"""Section 713. qtermwidget includes qtermwidget_export.h, which CMake's
+	generate_export_header(qtermwidget) writes, and fmake said to install a
+	package for it. The control is an export header of another name, which
+	the call does not write."""
+	t.write("CMakeLists.txt", "add_library(widget w.cpp)\n"
+	        "generate_export_header(widget)\n")
+	t.write("w.cpp", '#include "widget_export.h"\nint main() { return 0; }\n')
+	out = t.fmake()
+	out = out.stdout + out.stderr
+	check("CMakeLists.txt:2 writes it" in out,
+	      f"the header CMake writes was taken for a package's: {out}")
+	t.write("w.cpp", '#include "other_export.h"\nint main() { return 0; }\n')
+	out = t.fmake()
+	out = out.stdout + out.stderr
+	check("writes it" not in out,
+	      f"a header the call does not write was blamed on it: {out}")
+
+
+@case
 def doxygens_own_commands_are_left_to_doxygen(t):
 	"""Section 712. tecnoballz's main.cc opens with a Doxygen block holding
 	`@version $Revision: 24 $' and `@date 2014-07-27'. @version is ours and

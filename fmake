@@ -10732,6 +10732,14 @@ def _tree_build_writes(name, root, blame):
 		 r"^[^\t#=\n]*(?<![\w.-])" + word + r"(?![\w.-])[^=\n]*?:(?!=)"),
 		(("CMakeLists.txt",), re.I,
 		 r"configure_file\s*\([^)]*(?<![\w.-])" + word + r"(?![\w.-])"),
+		# CMake's generate_export_header(TARGET) writes TARGET_export.h,
+		# lower-cased, unless told another name: qtermwidget's
+		# qtermwidget_export.h (section 713).
+		(("CMakeLists.txt",), re.I,
+		 r"generate_export_header\s*\(\s*(?:"
+		 + (re.escape(base[:-len("_export.h")]) if base.endswith("_export.h")
+		    else r"(?!)")
+		 + r"\b[^)]*|[^)]*EXPORT_FILE_NAME\s+[\"']?[^)\s]*" + word + r")"),
 		(("meson.build",), 0,
 		 r"output\s*:\s*['\"]" + word + r"['\"]"),
 		# A checkout carries no `config.h.in': autoheader makes that too.
