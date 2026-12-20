@@ -4343,6 +4343,47 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def a_protobuf_header_is_written_from_its_proto(t):
+	"""Section 707. `#include "proto/shape.pb.h"' names proto/shape.proto
+	by protoc's own convention, and shape.proto imports point.proto, whose
+	code shape's refers to. The program round-trips a message, so both are
+	compiled and linked. The ejected Makefile builds it with nothing of
+	fmake's own present."""
+	if not shutil.which("protoc"):
+		raise Skip("protoc not installed")
+	if not any(os.path.isfile(os.path.join(d, "google/protobuf/message.h"))
+	           for d in ("/usr/include", "/usr/local/include")):
+		raise Skip("libprotobuf-dev not installed")
+	t.write("proto/shape.proto", 'syntax = "proto3";\npackage demo;\n'
+	        'import "proto/point.proto";\n'
+	        "message Shape { string name = 1; repeated Point corners = 2; }\n")
+	t.write("proto/point.proto", 'syntax = "proto3";\npackage demo;\n'
+	        "message Point { int32 x = 1; int32 y = 2; }\n")
+	t.write("src/main.cpp", "#include <iostream>\n"
+	        '#include "proto/shape.pb.h"\n'
+	        "int main() { demo::Shape s; s.set_name(\"tri\");"
+	        " s.add_corners()->set_x(3); std::string out;"
+	        " s.SerializeToString(&out); demo::Shape t; t.ParseFromString(out);"
+	        " std::cout << t.name() << \" \" << t.corners(0).x() << \"\\n\";"
+	        " return 0; }\n")
+	prog = os.path.basename(t.dir)
+	r = t.fmake()
+	check(r.returncode == 0, f"build failed: {r.stdout}{r.stderr}")
+	check(t.run(prog).stdout == "tri 3\n", "the messages do not round-trip")
+	ej = t.fmake("--eject", "make")
+	check(ej.returncode == 0 and "--cpp_out=build/protobuf" in ej.stdout
+	      and ".fmake" not in ej.stdout,
+	      f"the ejected Makefile does not run protoc itself: {ej.stdout[-1500:]}")
+	t.write("Makefile", ej.stdout)
+	shutil.rmtree(os.path.join(t.dir, ".fmake"))
+	os.unlink(os.path.join(t.dir, prog))
+	m = subprocess.run(["make", "-C", t.dir, "-j4"], capture_output=True,
+	                   text=True)
+	check(m.returncode == 0 and t.run(prog).stdout == "tri 3\n",
+	      f"the ejected Makefile did not build it: {m.stdout[-800:]}{m.stderr[-800:]}")
+
+
+@case
 def a_qt_private_header_is_found_under_the_version(t):
 	"""Section 706. qt6ct includes <qpa/qplatformtheme.h>, QtGui's private
 	header, which sits under QtGui/6.8.2/QtGui where no .pc file points.

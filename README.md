@@ -309,6 +309,7 @@ is not in the sources.
 | What an exclude removes | **Both** — the sources under it and the include directories inferred from it | `[project] include-dirs` names one back |
 | Qt: what to moc, uic, rcc, lrelease | **Always** — `Q_OBJECT` in the text, `.ui` and `.qrc` by extension, a `.qm` a `.qrc` embeds from the `.ts` beside it | `[toolchain] moc` to name a different one |
 | Rust: what a crate contains | **Always** — the root plus what `mod` draws in | `[target.*] name` where the directory name is wrong |
+| Protocol Buffers: `.pb.h` and `.pb.cc` | **Almost always** — `x.pb.h` names `x.proto` in the tree, and protoc writes both | `[generate.*]` where the header has another name |
 | Wayland: protocol headers and their code | **Almost always** — `NAME-client-protocol.h` names `NAME.xml`, in the tree or installed, and wayland-scanner writes it | `[generate.*]` where the header has another name |
 | situ: which schemas to compile | **Always** — a source includes the header a schema would write | `[situ] flags` for the rung |
 | Vendored submodules | **Always** — `.gitmodules`, fetched before the tree is read | `--no-submodules` declines it |

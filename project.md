@@ -756,6 +756,7 @@ that had been green about nothing for five commits ·
 [704. The directory a qualified include names, for moc](#704-the-directory-a-qualified-include-names-for-moc)
 [705. A header moc cannot read](#705-a-header-moc-cannot-read)
 [706. Qt's private headers](#706-qts-private-headers)
+[707. A protobuf header names its .proto](#707-a-protobuf-header-names-its-proto)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52093,3 +52094,36 @@ With it, a snapshot's directory, `qt6ct-0.11-<commit>`, names the program
 `nsxiv-d4be2ca`, is still taken as it is.
 
 Case `a_qt_private_header_is_found_under_the_version`.
+
+## 707. A protobuf header names its .proto
+
+The README's example of a generator fmake cannot infer runs protoc, and for
+C++ that was not so. `#include "proto/shape.pb.h"` names
+`proto/shape.proto` by protoc's own convention, as `ui_x.h` names `x.ui`:
+protoc writes `shape.pb.h` and `shape.pb.cc` at the path the `.proto` has
+below its `--proto_path`. So the root is what is left of the `.proto`'s path
+once the include's path is taken off, and the files go below
+`.fmake/protobuf`, where the include finds them. Found by walking section
+695's shape over other generators.
+
+- **What a `.proto` imports is written too**, as section 695 does for a
+  protocol another one names: `shape.pb.cc` refers to `point.proto`'s code.
+  An import the tree does not hold, such as
+  `google/protobuf/timestamp.proto`, is the library's.
+- **The library is found by its symbols**, as any library is, and its
+  package is a build dependency since section 696. protoc's package is one
+  as section 695's scanner is.
+- **Nothing for a header the tree carries**, or one a rule of the tree's
+  writes, so a tree with its own `[generate.*]` for protoc keeps it.
+- **An ejected build runs protoc itself.** The command names the output
+  root, so for a rule fmake made the command is moved to the ejected
+  build's directory with the outputs (`_ejected_rule`).
+
+A failing rule fmake made is now named as such. It was reported as a
+`[generate.*]` section of `fmake.toml`, which the reader's tree may not
+have.
+
+Not done: protobuf-c (`.pb-c.h`) and gRPC's `.grpc.pb.h`. Each is the same
+shape with a plugin, and nothing here uses either.
+
+Case `a_protobuf_header_is_written_from_its_proto`.

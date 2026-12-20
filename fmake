@@ -3878,7 +3878,7 @@ def protocol_rules(root, conf, scans, hdrs, declared):
 		rules[f"protocol {out}"] = {
 		    "inputs": [path], "outputs": [os.path.join(PROTOCOL_DIR, out)],
 		    "command": f"wayland-scanner {how} $in $out",
-		    "description": f"{out} from {path}"}
+		    "description": f"{out} from {path}", "inferred": True}
 
 	for stem in sorted(found):
 		for name, (side, _rel) in sorted(asked[stem].items()):
@@ -3906,6 +3906,84 @@ def protocol_rules(root, conf, scans, hdrs, declared):
 			               RE_PROTOCOL_HAS.findall(read(p))), None)
 			if holder:
 				todo.append(holder)
+	return rules
+
+
+PROTOBUF_DIR = os.path.join(STATE_DIR, "protobuf")
+RE_PROTO_IMPORT = re.compile(r'^\s*import\s+(?:public\s+|weak\s+)?"([^"]+)"', re.M)
+
+
+def protobuf_rules(root, conf, scans, hdrs, declared):
+	"""protoc rules for the `X.pb.h' headers this tree's sources include.
+
+    `#include "proto/msg.pb.h"' names `proto/msg.proto' by protoc's own
+    convention, as `ui_x.h' names x.ui: protoc writes msg.pb.h and
+    msg.pb.cc at the path the .proto has below its --proto_path. So the
+    root is what is left of the .proto's path once the include's is taken
+    off, and the files go below `.fmake/protobuf', which the include then
+    finds (section 707). The protos one imports are written too, since its
+    code refers to theirs; an import the tree does not hold, such as
+    google/protobuf/timestamp.proto, is the library's.
+
+    Nothing for a header the tree has or a rule of the tree's writes.
+    """
+	have = {os.path.basename(h) for h in hdrs}
+	have |= {os.path.basename(o) for r in declared.values()
+	         for o in r.get("outputs", ())}
+	protos = [p for p in find_ext(root, ".proto")
+	          if not exclude_by_pattern(conf, p)]
+	if not protos:
+		return {}
+	asked = {}
+	for rel, scan in sorted(scans.items()):
+		if rel.startswith(STATE_DIR + os.sep) or exclude_by_pattern(conf, rel):
+			continue
+		for _kind, name, _line in scan.get("incs") or ():
+			if (name.endswith(".pb.h") and os.path.basename(name) not in have
+			        and not name.startswith(("/", "../"))):
+				asked.setdefault(name[:-len(".pb.h")] + ".proto", rel)
+	found = {}                  # proto path -> its --proto_path root
+	for want in sorted(asked):
+		tail = "/" + want
+		hits = sorted((p for p in protos if p == want
+		               or ("/" + p).endswith(tail)),
+		              key=lambda p: (p.count("/"), p))
+		if hits:
+			found[hits[0]] = hits[0][:-len(want)].rstrip("/") or "."
+	if not found:
+		return {}
+	protoc = shutil.which("protoc")
+	if not protoc:
+		first = sorted(found)[0]
+		warn(f"{asked[[w for w in asked if first.endswith(w)][0]]} includes "
+		     f"a header protoc writes from {first}, and protoc is not "
+		     f"installed (Debian's protobuf-compiler)")
+		return {}
+	rules, todo = {}, sorted(found.items())
+	while todo:
+		path, base = todo.pop(0)
+		inner = os.path.relpath(path, base)[:-len(".proto")]
+		outs = [os.path.join(PROTOBUF_DIR, inner + ".pb.h"),
+		        os.path.join(PROTOBUF_DIR, inner + ".pb.cc")]
+		name = f"protobuf {inner}"
+		if name in rules:
+			continue
+		rules[name] = {
+		    "inputs": [path], "outputs": outs,
+		    # The path as the tree has it, not $in: protoc wants it below
+		    # --proto_path as written, and $in is absolute.
+		    "command": f"protoc --proto_path={shlex.quote(base)} "
+		               f"--cpp_out={PROTOBUF_DIR} {shlex.quote(path)}",
+		    "description": f"{inner}.pb.h from {path}", "inferred": True}
+		try:
+			with open(os.path.join(root, path), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		for imp in RE_PROTO_IMPORT.findall(text):
+			dep = os.path.normpath(os.path.join(base, imp))
+			if dep in protos and f"protobuf {imp[:-len('.proto')]}" not in rules:
+				todo.append((dep, base))
 	return rules
 
 
@@ -3954,7 +4032,7 @@ def translation_rules(root, conf, declared):
 	return {f"translation {q}": {
 	            "inputs": [t], "outputs": [q],
 	            "command": f"{shlex.quote(lrelease)} -silent $in -qm $out",
-	            "description": f"{q} from {t}"}
+	            "description": f"{q} from {t}", "inferred": True}
 	        for q, t in dict.fromkeys(want)}
 
 
@@ -3999,6 +4077,8 @@ def all_generate_rules(root, conf, srcs=None, scans=None):
 
 def _gen_where(rule, name):
 	"""Name a rule the way its author wrote it."""
+	if rule.get("inferred"):
+		return f"the rule fmake made for {rule.get('description') or name}"
 	if "line" in rule:
 		return f"{rule.get('origin', MK_FILE)}:{rule['line']}"
 	return f"{CONF_FILE}: [generate.{name}]"
@@ -18259,7 +18339,14 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	                 + [h for h in hdrs if h in scans]},
 	    hdrs, _declared)
 	conf.inferred_rules.update(translation_rules(root, conf, _declared))
+	conf.inferred_rules.update(protobuf_rules(
+	    root, conf, {r: scans[r] for r in _compiled
+	                 + [h for h in hdrs if h in scans]},
+	    hdrs, _declared))
 	if not args.dry_run:
+		prune_generated(root, PROTOBUF_DIR,
+		                [o for r in conf.inferred_rules.values()
+		                 for o in r["outputs"]])
 		prune_generated(root, PROTOCOL_DIR,
 		                [o for r in conf.inferred_rules.values()
 		                 for o in r["outputs"]])
@@ -22714,7 +22801,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		_situ_eject_per, _situ_eject_all = situ_flags(conf, root, srcs)
 		text = emit(wanted, closures, resolutions, cfg, incflags,
 		            root, conf,
-		            {n: dict(r, outputs=[_eject_src(o) for o in r["outputs"]])
+		            {n: _ejected_rule(r)
 		             for n, r in all_generate_rules(root, conf, srcs,
 		                                            scans).items()},
 		            {"exe": moc_exe, "flags": moc_flags,
@@ -24107,7 +24194,23 @@ def _sub_stamp(path):
 # the tool it no longer needs, and `fmake --clean` must not be able to delete
 # something an ejected build depends on.
 EJECT_GENDIRS = ((MOC_DIR, "moc"), (UI_DIR, "ui"), (QRC_DIR, "qrc"),
-                 (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"))
+                 (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"),
+                 (PROTOBUF_DIR, "protobuf"))
+
+
+def _ejected_rule(rule):
+	"""A generator rule as an ejected build runs it.
+
+    The outputs move from fmake's state directory to the build's, and a
+    rule fmake made itself names that directory in its command too: protoc
+    is told the root to write below, not the files (section 707).
+    """
+	out = dict(rule, outputs=[_eject_src(o) for o in rule["outputs"]])
+	if rule.get("inferred"):
+		for state, sub in EJECT_GENDIRS:
+			out["command"] = out["command"].replace(
+			    state, os.path.join(EJECT_BUILD_DIR, sub))
+	return out
 
 
 def eject_submodules(root, conf):
