@@ -4468,6 +4468,17 @@ def a_qt_private_header_is_found_under_the_version(t):
 	check(t.run(os.path.basename(t.dir)).returncode == 0,
 	      "the program does not run")
 
+	# Asked for only under a platform's condition, as qtkit does inside
+	# #ifdef Q_OS_ANDROID, it is that platform's, and a desktop build's
+	# compile lines do not carry Qt's private directories.
+	t.write("main.cpp", "#include <QCoreApplication>\n#ifdef Q_OS_ANDROID\n"
+	        "#include <QtCore/private/qjnihelpers_p.h>\n#endif\n"
+	        "int main(int c, char **v){ QCoreApplication a(c, v); return 0; }\n")
+	dry = t.fmake("-n")
+	check(dry.returncode == 0 and "/QtCore/private" not in dry.stdout
+	      and not re.search(r"QtCore/\d+\.\d+\.\d+", dry.stdout),
+	      f"a desktop build took Android's private headers: {dry.stdout}")
+
 
 @case
 def a_header_moc_cannot_read_stops_only_what_links_it(t):

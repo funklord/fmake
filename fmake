@@ -15490,6 +15490,11 @@ def _preferred_qt(hits, order):
 	return hits[0]
 
 
+# How a Qt private header is written: <qpa/x.h>, <private/x_p.h> or
+# <QtGui/private/x_p.h>.
+RE_QT_PRIVATE_NAME = re.compile(r"^(?:Qt\w+/)?(?:private|qpa)/|_p\.h$")
+
+
 def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 	"""Packages the system includes suggest, with the -I flags they need.
 
@@ -15553,7 +15558,8 @@ def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 	# named it, which is the one thing
 	# `an_optional_packages_paths_and_defines_follow_its_macro' exists to
 	# refuse -- so this arrived as a failing case rather than as foresight.
-	spots = [(u.rel, u.scan.get("incs") or [], True) for u in units]
+	spots = [(u.rel, u.scan.get("incs") or [], True,
+	          u.scan.get("inc_guards") or {}) for u in units]
 	if proj is not None:
 		# One walk over the whole set rather than one per unit: `seen' is
 		# global here, so a per-unit walk would resolve each name once
@@ -15561,10 +15567,19 @@ def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 		for hdr in sorted(proj.reachable_headers([u.rel for u in units])):
 			scan = proj.scans.get(hdr)
 			if scan:
-				spots.append((hdr, scan.get("incs") or [], False))
-	for where, incs, own in spots:
+				spots.append((hdr, scan.get("incs") or [], False,
+				              scan.get("inc_guards") or {}))
+	for where, incs, own, guards in spots:
 		for kind, name, line in incs:
 			if kind != "<" or name in seen:
+				continue
+			# Qt's private headers asked for under a platform's condition
+			# are that platform's: qtkit includes <qpa/...> inside
+			# #ifdef Q_OS_ANDROID, and section 706 put Qt's private
+			# directories on all 176 of hydra's desktop compiles. Not
+			# marked seen, so an unconditional include of it still counts.
+			if (RE_QT_PRIVATE_NAME.search(name)
+			        and RE_PLATFORM_MACRO.search(guards.get(str(line), ""))):
 				continue
 			seen.add(name)
 			if proj is not None and proj.resolve_header(name, where, kind):

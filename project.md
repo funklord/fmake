@@ -52094,6 +52094,14 @@ well, since every private target in Qt depends on CorePrivate. Both
 spellings are found, `<qpa/x.h>` and the module-qualified
 `<QtGui/private/x_p.h>`. qt6ct builds from its tarball.
 
+**Except under a platform's condition.** The sibling sweep found it the
+next hour: qtkit includes `<qpa/...>` inside `#ifdef Q_OS_ANDROID`, and an
+include is a proposal whatever condition it sits under, so every one of
+hydra's 176 desktop compiles gained Qt's private directories. Nothing
+broke, and every object would have been compiled again for nothing. A
+private header asked for under a platform's condition is that platform's
+and proposes nothing; hydra's plan is the release's again, line for line.
+
 With it, a snapshot's directory, `qt6ct-0.11-<commit>`, names the program
 `qt6ct` as section 694's releases do. A directory of a commit alone,
 `nsxiv-d4be2ca`, is still taken as it is.
