@@ -760,6 +760,7 @@ that had been green about nothing for five commits ·
 [708. Explain and eject forgive what the build forgives](#708-explain-and-eject-forgive-what-the-build-forgives)
 [709. Qt 5's API under Qt 6](#709-qt-5s-api-under-qt-6)
 [710. Rerunning the Qt programs](#710-rerunning-the-qt-programs)
+[711. Newer C++ than the compiler's default](#711-newer-c-than-the-compilers-default)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52194,3 +52195,29 @@ name a type" where a declaration is made with it. That wording counts too.
 
 Case `emit_as_qt_uses_it_is_not_a_keyword_clash`, and the release-name case
 has qimgv's shape.
+
+## 711. Newer C++ than the compiler's default
+
+From a fourth batch, of terminal programs. kakoune is C++20 and btop C++23,
+and g++ 14 compiles C++17 unless told otherwise. Fifty-four of kakoune's
+files failed on `'requires' does not name a type`, and btop's on
+`'std::ranges' has not been declared`. Only one message in kakoune's run
+named a standard at all.
+
+Where a C++ file fails with an error of that kind, a keyword C++20 added or
+something missing from `std`, and nothing on its line names a standard,
+fmake compiles it again with `-fsyntax-only` under gnu++20 and then gnu++23,
+as section 697 does with `_GNU_SOURCE`, and names the first that takes it,
+once a run. The advice is `[project] std`, which reaches C files as well
+and which clang refuses for them, so `@std` in each C++ file is offered for
+a tree with C in it.
+
+kakoune with the line compiles every file, and stops at the link on
+`Kakoune::version`, which its Makefile writes. btop goes on to its
+`config.h`.
+
+Not done: passing a newer standard unasked. Which C++ a program is written
+in is its own to say, and one that compiles under both may mean different
+things in them.
+
+Case `a_file_in_newer_cxx_names_the_standard`.

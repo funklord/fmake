@@ -11090,6 +11090,48 @@ def _guarded_declaration(msg, hit, root, cfg):
 	return None
 
 
+# What a C++ error looks like when the file is newer C++ than the compiler's
+# default: kakoune's `requires', btop's `std::ranges' (section 711).
+RE_NEWER_CXX = re.compile(
+    r"only available with [‘'`\"]?-std=|is not a member of [‘'`\"]std[’'\"]"
+    r"|[‘'`\"]std::\w+[’'\"] has not been declared"
+    r"|[‘'`\"](?:requires|concept|consteval|constinit|co_await|co_return"
+    r"|co_yield|char8_t)[’'\"]")
+
+
+def _compiles_as_newer_cxx(msg, u, cfg, incflags):
+	"""The C++ standard this file compiles under, or None.
+
+    g++ 14 compiles C++17 unless told, and kakoune and btop are C++20 and
+    C++23: fifty files failed on `requires' and `std::ranges', a word the
+    compiler does not connect to the standard. Asked of the compiler, as
+    section 697 asks about _GNU_SOURCE: the file again, -fsyntax-only, with
+    each newer standard in turn, and the first it compiles under cleanly.
+    Only where no -std is on the line already, and the error looks like
+    one a newer standard would answer.
+    """
+	if not u.cxx or u.lang.unit == "crate" or not RE_NEWER_CXX.search(msg):
+		return None
+	cmd, skip = [], False
+	for word in compile_cmd(u, cfg, incflags):
+		if skip or word in ("-o", "-MF"):
+			skip = not skip
+		elif word not in ("-c", "-MD", "-MMD"):
+			cmd.append(word)
+	if any(w.startswith("-std=") for w in cmd):
+		return None
+	for std in ("gnu++20", "gnu++23"):
+		try:
+			r = subprocess.run([*cmd, f"-std={std}", "-fsyntax-only"],
+			                   capture_output=True, text=True,
+			                   errors="replace", timeout=120)
+		except (OSError, subprocess.SubprocessError):
+			return None
+		if r.returncode == 0:
+			return std
+	return None
+
+
 def _declared_with_gnu_source(msg, u, cfg, incflags):
 	"""The undeclared name that _GNU_SOURCE declares in this file, or None.
 
@@ -11731,6 +11773,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		say()
 		_asked = set()      # undeclared names already looked up
 		_qt5_said = False   # said once a run
+		_std_said = False   # and this
 		for msg, hit in sorted(groups.items(), key=lambda kv: -len(kv[1])):
 			first_unit, first_err = hit[0]
 			warn(f"{msg}" if msg else "compilation failed")
@@ -11916,6 +11959,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 					     f"defined: [project] defines = "
 					     f"[\"_GNU_SOURCE\"] in {CONF_FILE}")
 
+			_std = (None if _std_said else
+			        _compiles_as_newer_cxx(msg, first_unit, cfg, incflags))
+			if _std:
+				_std_said = True
+				note(f"{first_unit.rel} compiles as {_std}, newer C++ than "
+				     f"the compiler's default: [project] std = \"{_std}\" "
+				     f"in {CONF_FILE}, or @std {_std} in each C++ file of a "
+				     f"tree that has C as well")
 			_qt5 = (None if _qt5_said else
 			        _qt5_instead(msg, getattr(cfg, "pkg", None)))
 			if _qt5:

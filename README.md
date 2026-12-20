@@ -1733,7 +1733,7 @@ under `DEBUG`. That is what makes it able to override a file's own
 replaces them too. Only `[project] cflags` in `fmake.toml` **adds** — with
 it, `-Wall` builds with `-Os -Wall`.
 
-**Generated headers other than `ui_*.h` and Wayland's.** A header produced by your own
+**Generated headers other than `ui_*.h`, Wayland's and protobuf's.** A header produced by your own
 generator has to be declared with a `[generate.*]` rule or a pattern rule in
 `fmake.mk`; the include scan cannot follow what does not exist yet.
 

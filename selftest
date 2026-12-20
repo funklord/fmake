@@ -40470,6 +40470,36 @@ int main(void){ thing t; return 0; }
 
 
 @case
+def a_file_in_newer_cxx_names_the_standard(t):
+	"""Section 711. kakoune is C++20 and btop C++23, g++ 14 compiles C++17
+	unless told, and fifty files failed on `requires' and `std::ranges'
+	with nothing said about the standard. The file is compiled again under
+	each newer one and the first that takes it is named; with that line
+	the program builds. The control is an error no standard cures."""
+	t.write("main.cpp", "#include <concepts>\n"
+	        "template <typename T> requires std::integral<T>\n"
+	        "T twice(T x) { return x * 2; }\n"
+	        "int main() { return twice(2) - 4; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	if r.returncode == 0:
+		raise Skip("this compiler's default standard is C++20 or newer")
+	check("main.cpp compiles as gnu++20" in out,
+	      f"the standard that takes the file was not named: {out}")
+	t.write("fmake.toml", '[project]\nstd = "gnu++20"\n')
+	r = t.fmake()
+	check(r.returncode == 0, f"the advice does not work: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	t.write("main.cpp", "#include <concepts>\n"
+	        "template <typename T> requires std::integral<T>\n"
+	        "T twice(T x) { return x * nope; }\n"
+	        "int main() { return twice(2) - 4; }\n")
+	out = t.fmake()
+	check("compiles as" not in out.stdout + out.stderr,
+	      f"an error no standard cures was blamed on one: {out.stdout}")
+
+
+@case
 def emit_as_qt_uses_it_is_not_a_keyword_clash(t):
 	"""Section 710. cutecom's searchpanel.cpp failed for a reason of its own
 	on a line holding `emit findNext(...)', and fmake said the file used
