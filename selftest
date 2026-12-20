@@ -605,6 +605,111 @@ def a_root_that_did_not_compile_is_why_nothing_was_built(t):
 
 
 @case
+def a_library_found_by_its_symbols_is_a_build_dependency(t):
+	"""Section 696. Build-Depends was derived from the pkg-config modules
+	fmake resolved, and a library whose headers are on the compiler's own
+	path needs no module: slurp's named neither cairo nor wayland, with
+	nothing said, and did not build in a clean chroot.
+
+	The program declares the one function it calls, so there is no header
+	to find a module by. The control is libm, which is linked the same way
+	and is libc6-dev's: every Debian builder has that."""
+	_deb_tools()
+	licence = "/usr/share/common-licenses/GPL-3"
+	if not os.path.isfile(licence) or subprocess.run(
+	        ["dpkg", "-s", "zlib1g-dev"], capture_output=True).returncode:
+		raise Skip("no zlib1g-dev, or no common licence texts")
+	with open(licence) as fh:
+		t.write("LICENSE", fh.read())
+	t.write("VERSION", "0.1\n")
+	t.write("fmake.toml", '[project]\nname = "showz"\n[package]\n'
+	        'maintainer = "A B <a@example.invalid>"\n'
+	        'description = """Show a version.\nPrints zlib\'s."""\n')
+	t.write("main.c", "const char *zlibVersion(void);\ndouble cos(double);\n"
+	        "int puts(const char *);\nint main(int argc, char **argv)\n"
+	        "{\n\t(void)argv;\n\tputs(zlibVersion());\n"
+	        "\treturn cos(argc) > 2;\n}\n")
+	r = t.fmake("--eject", "deb")
+	check(r.returncode == 0, f"--eject deb failed: {r.stdout}{r.stderr}")
+	with open(os.path.join(t.dir, "debian/control")) as fh:
+		control = fh.read()
+	check("zlib1g-dev" in control,
+	      f"the library's package is not a build dependency: {control}")
+	check("libc6-dev" not in control,
+	      f"the C library is named, which every builder has: {control}")
+
+
+@case
+def a_wayland_protocol_header_is_written_from_its_xml(t):
+	"""Section 695. A Wayland program includes `NAME-client-protocol.h',
+	which its own build writes by running wayland-scanner on NAME.xml.
+	Fifteen of seventeen released ones include such a header and could not
+	be built for it; grim, slurp, wtype and wlr-randr now build from the
+	tarball alone.
+
+	Two protocols here, and the program includes the header of one. The
+	first takes an object of the second as an argument, so its code refers
+	to an interface only the second's code defines, which nothing in the
+	program says. The link is what shows it was followed.
+
+	The controls: a header whose stem is an XML file that is no protocol is
+	left to be reported missing, and a protocol header the tree carries is
+	used as it is."""
+	for tool in ("wayland-scanner", "pkg-config"):
+		if not shutil.which(tool):
+			raise Skip(f"{tool} not installed")
+	if subprocess.run(["pkg-config", "--exists", "wayland-client"]).returncode:
+		raise Skip("libwayland-dev not installed")
+
+	def protocol(name, body):
+		t.write(f"protocol/{name}.xml", '<?xml version="1.0"?>\n'
+		        f'<protocol name="{name.replace("-", "_")}">\n{body}</protocol>\n')
+	protocol("demo-v1", '<interface name="demo_one" version="1">\n'
+	         '<request name="take"><arg name="it" type="object" '
+	         'interface="demo_two"/></request>\n</interface>\n')
+	protocol("other-v1", '<interface name="demo_two" version="1">\n'
+	         '<request name="poke"/>\n</interface>\n')
+	t.write("src/main.c", "#include <stdio.h>\n#include <wayland-client.h>\n"
+	        '#include "demo-v1-client-protocol.h"\n'
+	        "int main(void)\n{\n\tputs(demo_one_interface.methods[0]"
+	        ".types[0]->name);\n\treturn wl_display_connect(\"none\") != 0;\n}\n")
+	r = t.fmake("-o", "out")
+	said = r.stdout + r.stderr
+	check(r.returncode == 0, f"the program did not build: {said}")
+	progs = [f for f in os.listdir(os.path.join(t.dir, "out"))
+	         if os.access(os.path.join(t.dir, "out", f), os.X_OK)]
+	check(len(progs) == 1, f"one program was expected: {progs}")
+	ran = subprocess.run([os.path.join(t.dir, "out", progs[0])],
+	                     capture_output=True, text=True)
+	check(ran.stdout == "demo_two\n",
+	      f"the protocol the first one mentions is not linked: {ran}")
+	again = t.fmake("-o", "out")
+	check("GEN" not in again.stdout and "up to date" in again.stdout,
+	      f"it was generated again with nothing changed: {again.stdout}")
+
+	# Nothing of fmake's own directory may be in what it ejects.
+	ej = t.fmake("--eject", "make")
+	check(ej.returncode == 0 and "wayland-scanner private-code" in ej.stdout
+	      and "build/protocol/" in ej.stdout and ".fmake" not in ej.stdout,
+	      f"the ejected Makefile does not write them itself: {ej.stdout}")
+
+	# A header the tree carries is its own answer.
+	t.write("src/demo-v1-client-protocol.h", "#error carried\n")
+	out = t.fmake("-o", "out")
+	out = out.stdout + out.stderr
+	check("carried" in out, f"the tree's own header was passed over: {out}")
+	os.unlink(os.path.join(t.dir, "src/demo-v1-client-protocol.h"))
+
+	t.write("protocol/demo-v1.xml", "<notes><interface name='demo_one'/>"
+	        "</notes>\n")
+	out = t.fmake("-o", "out")
+	out = out.stdout + out.stderr
+	check("GEN demo" not in out and "demo-v1-client-protocol.h" in out
+	      and "No such file" in out or "file not found" in out,
+	      f"an XML file that is no protocol was handed to the scanner: {out}")
+
+
+@case
 def the_project_name_is_the_checkouts_not_its_directorys(t):
 	"""Since section 677 the project's name is in front of every program
 	named after a directory, and it came from the directory: a qtty agent

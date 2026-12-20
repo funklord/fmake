@@ -3756,6 +3756,144 @@ def mk_directives(root):
 	return found
 
 
+# What wayland-scanner writes from a protocol, as programs name it in an
+# #include. The stem is the XML file's (section 695 has the programs read for
+# it); what follows varies, as each build names its own output. `X.h' and
+# `X-protocol.h' say nothing about which side they are.
+RE_PROTOCOL_HEADER = re.compile(
+    r"(?P<stem>[A-Za-z][\w-]*?)"
+    r"(?:-(?P<side>client|server))?(?:-(?:protocol|header))?\.h")
+PROTOCOL_DIR = os.path.join(STATE_DIR, "protocol")
+RE_PROTOCOL_XML = re.compile(r"<protocol\s[^>]*\bname\s*=")
+RE_PROTOCOL_HAS = re.compile(r"<interface\s[^>]*\bname\s*=\s*[\"'](\w+)")
+RE_PROTOCOL_USES = re.compile(r"<arg\s[^>]*\binterface\s*=\s*[\"'](\w+)")
+
+
+def _protocol_places():
+	"""The directories installed Wayland protocols are in."""
+	out = []
+	for name in ("wayland-protocols", "wlr-protocols"):
+		try:
+			r = subprocess.run([os.environ.get("PKG_CONFIG") or "pkg-config",
+			                    "--variable=pkgdatadir", name],
+			                   capture_output=True, text=True, timeout=10)
+			said = r.stdout.strip() if r.returncode == 0 else ""
+		except (OSError, subprocess.SubprocessError):
+			said = ""
+		# pkg-config puts a sysroot in front, and an empty one leaves `//usr'.
+		at = re.sub(r"^//+", "/", said) or os.path.join("/usr/share", name)
+		if os.path.isdir(at):
+			out.append(at)
+	return out
+
+
+def protocol_rules(root, conf, scans, hdrs, declared):
+	"""Generator rules for the Wayland protocol headers this tree includes.
+
+    A Wayland program includes `xdg-shell-client-protocol.h', which no
+    package installs and no tree carries: each program's build runs
+    wayland-scanner on the protocol's XML, once for the header and once for
+    the code behind it. The include names the XML, as `ui_x.h' names its
+    .ui, so it is a fact about the source rather than a command to be told
+    (section 695). The rules go where `[generate.*]' ones do, so a dry run,
+    an ejected build and a package's build dependencies need nothing of
+    their own.
+
+    The tree's XML is preferred to an installed one, being the version the
+    program was written against. Nothing is inferred for a header the tree
+    has, or that a rule of the tree's already writes.
+    """
+	asked = {}
+	have = {os.path.basename(h) for h in hdrs}
+	have |= {os.path.basename(o) for r in declared.values()
+	         for o in r.get("outputs", ())}
+	server = client = False
+	for rel, scan in sorted(scans.items()):
+		if rel.startswith(STATE_DIR + os.sep) or exclude_by_pattern(conf, rel):
+			continue
+		for _kind, name, _line in scan.get("incs") or ():
+			base = os.path.basename(name)
+			client |= base.startswith("wayland-client")
+			server |= base.startswith("wayland-server")
+			m = RE_PROTOCOL_HEADER.fullmatch(base)
+			if (m and base not in have and m["stem"] != "wayland"
+			        and not name.startswith(("/", "../"))):
+				asked.setdefault(m["stem"], {}).setdefault(name, (m["side"], rel))
+	if not asked or not (client or server):
+		return {}
+
+	found, texts = {}, {}
+
+	def read(path):
+		if path not in texts:
+			try:
+				with open(os.path.join(root, path), errors="replace") as fh:
+					text = fh.read()
+			except OSError:
+				text = ""
+			texts[path] = text if RE_PROTOCOL_XML.search(text) else ""
+		return texts[path]
+
+	mine = [p for p in find_ext(root, ".xml")
+	        if not exclude_by_pattern(conf, p)]
+	installed = []
+	for at in _protocol_places():
+		for d, _ds, fs in sorted(os.walk(at)):
+			installed += [os.path.join(d, f) for f in sorted(fs)
+			              if f.endswith(".xml")]
+	# Nearest the root first, then the installed ones in the order stable,
+	# staging, unstable, which is the order their directories sort in.
+	every = sorted(mine, key=lambda p: (p.count(os.sep), p)) + installed
+	for path in every:
+		stem = os.path.basename(path)[:-len(".xml")]
+		if stem in asked and stem not in found and read(path):
+			found[stem] = path
+	if not found:
+		return {}
+	if not shutil.which("wayland-scanner"):
+		stem = sorted(found)[0]
+		name, (_side, rel) = sorted(asked[stem].items())[0]
+		warn(f"{rel} includes {name}, which wayland-scanner writes from "
+		     f"{found[stem]}, and wayland-scanner is not installed")
+		return {}
+
+	rules = {}
+
+	def rule(out, how, path):
+		rules[f"protocol {out}"] = {
+		    "inputs": [path], "outputs": [os.path.join(PROTOCOL_DIR, out)],
+		    "command": f"wayland-scanner {how} $in $out",
+		    "description": f"{out} from {path}"}
+
+	for stem in sorted(found):
+		for name, (side, _rel) in sorted(asked[stem].items()):
+			side = side or ("server" if server and not client else "client")
+			rule(name, f"{side}-header", found[stem])
+	# The code, for each of those and for each protocol whose interfaces
+	# theirs mention: a layer surface can be given an xdg_popup, so its code
+	# refers to xdg_popup_interface whether or not the program ever does.
+	# Terminates: a path is taken at most once.
+	todo, taken = sorted(found.values()), set()
+	while todo:
+		path = todo.pop(0)
+		if path in taken:
+			continue
+		taken.add(path)
+		code = os.path.basename(path)[:-len(".xml")] + "-protocol.c"
+		if code not in {os.path.basename(r) for r in scans
+		                if not r.startswith(STATE_DIR + os.sep)}:
+			rule(code, "private-code", path)
+		own = set(RE_PROTOCOL_HAS.findall(read(path)))
+		for want in sorted(set(RE_PROTOCOL_USES.findall(read(path))) - own):
+			if want.startswith("wl_"):      # libwayland's own
+				continue
+			holder = next((p for p in [*taken, *every] if want in
+			               RE_PROTOCOL_HAS.findall(read(p))), None)
+			if holder:
+				todo.append(holder)
+	return rules
+
+
 def all_generate_rules(root, conf, srcs=None, scans=None):
 	"""Every generator rule, from fmake.toml and fmake.mk alike.
 
@@ -3777,6 +3915,10 @@ def all_generate_rules(root, conf, srcs=None, scans=None):
 			die(f"{_gen_where(rule, name)}: a rule for "
 			    f"{rule['outputs'][0]} is also in {CONF_FILE}")
 		rules[name] = rule
+	# What the sources' own includes ask for, worked out once by the build
+	# before anything was generated: the headers exist by the time an
+	# ejected build asks.
+	rules.update(getattr(conf, "protocol_rules", {}))
 	# A description is one line of a build file, and ninja reads the next
 	# one as a statement of its own. Measured: a description holding a
 	# newline and `build evil: phony' put that edge into build.ninja, and
@@ -10331,8 +10473,15 @@ def _tree_build_writes(name, root, blame):
 		 r"^[ \t]*A[CM]_CONFIG_HEADERS?\([^)]*(?<![\w.-])" + word
 		 + r"(?![\w-])"),
 	)
-	for files, flags, pat in tests:
-		for f in files:
+	# The root's, then one nearer the file that wanted it: wl-clipboard's
+	# config.h is written by src/meson.build.
+	at, dirs = "", [""]
+	for part in os.path.dirname(blame or "").split("/"):
+		if part:
+			at = os.path.join(at, part)
+			dirs.append(at)
+	for d, (files, flags, pat) in ((d, t) for d in dirs for t in tests):
+		for f in (os.path.join(d, n) for n in files):
 			path = os.path.join(root, f)
 			try:
 				if os.path.getsize(path) > 4 << 20:
@@ -17851,10 +18000,18 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		return bool(platform_excludes(ann, cfg.os, cfg.arch)
 		            or filename_excludes(rel, ann, cfg.os, cfg.arch))
 
+	_compiled = [r for r in srcs if r in scans and not _left_out(r)]
+	conf.protocol_rules = protocol_rules(
+	    root, conf, {r: scans[r] for r in _compiled
+	                 + [h for h in hdrs if h in scans]},
+	    hdrs, all_generate_rules(root, conf, _compiled, scans))
+	if not args.dry_run:
+		prune_generated(root, PROTOCOL_DIR,
+		                [o for r in conf.protocol_rules.values()
+		                 for o in r["outputs"]])
 	generated = run_generators(root, conf, cache, args.dry_run,
 	                           None if _bootstrapping else build_tool,
-	                           [r for r in srcs
-	                            if r in scans and not _left_out(r)], scans)
+	                           _compiled, scans)
 	if bootstrapped:
 		# A nested build wrote object entries to the same cache file. Merge
 		# them in rather than replacing this cache, which still holds the
@@ -22252,7 +22409,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		_situ_eject_per, _situ_eject_all = situ_flags(conf, root, srcs)
 		text = emit(wanted, closures, resolutions, cfg, incflags,
 		            root, conf,
-		            all_generate_rules(root, conf, srcs, scans),
+		            {n: dict(r, outputs=[_eject_src(o) for o in r["outputs"]])
+		             for n, r in all_generate_rules(root, conf, srcs,
+		                                            scans).items()},
 		            {"exe": moc_exe, "flags": moc_flags,
 		             "jobs": [j for j in moc_jobs if j["out"] in done]},
 		            {"exe": uic_exe, "jobs": ui_jobs},
@@ -22272,7 +22431,13 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			          text, tools=[exe for exe, jobs in (
 			              (moc_exe, moc_jobs), (uic_exe, ui_jobs),
 			              (rcc_exe, qrc_jobs), (situc_exe, situ_jobs))
-			              if exe and jobs])
+			              if exe and jobs]
+			          # wayland-scanner, and the installed protocols it read.
+			          + sorted({w for r in conf.protocol_rules.values()
+			                    for w in (r["command"].split()[0],
+			                              *r["inputs"])
+			                    if w == "wayland-scanner"
+			                    or os.path.isabs(w)}))
 		elif args.eject == "ebuild":
 			eject_ebuild(wanted, closures, resolutions, root, conf, cfg,
 			             pkg, text)
@@ -23623,7 +23788,7 @@ def _sub_stamp(path):
 # the tool it no longer needs, and `fmake --clean` must not be able to delete
 # something an ejected build depends on.
 EJECT_GENDIRS = ((MOC_DIR, "moc"), (UI_DIR, "ui"), (QRC_DIR, "qrc"),
-                 (SITU_DIR, "situ"))
+                 (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"))
 
 
 def eject_submodules(root, conf):
@@ -28126,7 +28291,59 @@ def copyright_years(root):
 	return now
 
 
-def deb_build_depends(resolutions, pkg, tools=()):
+# In every Debian compiler's reach already: naming them would put libc6-dev
+# in each package's Build-Depends, which build-essential is there to say.
+_COMPILERS_OWN = re.compile(r"(?:c|m|dl|rt|pthread|util|resolv|crypt|gcc\w*"
+                            r"|stdc\+\+\w*|c\+\+\w*|atomic|gomp|quadmath|itm"
+                            r"|asan|ubsan|tsan|lsan)")
+
+
+def library_file(cfg, lib):
+	"""The file the linker takes for `-lLIB', or None."""
+	for suffix in LIB_FILE_SUFFIXES:
+		try:
+			r = subprocess.run([cfg.driver(False), *cfg.probe_flags,
+			                    f"-print-file-name=lib{lib}{suffix}"],
+			                   capture_output=True, text=True, timeout=30)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		said = r.stdout.strip()
+		if os.sep in said and os.path.exists(said):
+			# `.../gcc/x/14/../../../x/libz.so', which no package lists.
+			return os.path.join(os.path.realpath(os.path.dirname(said)),
+			                    os.path.basename(said))
+	return None
+
+
+def package_witnesses(resolutions, pkg, cfg):
+	"""[(name, file)] for each dependency a package manager is asked about.
+
+    The .pc file for a pkg-config module. A library found by its symbols
+    alone has no module: its headers are on the compiler's own path, so
+    nothing needed pkg-config, and slurp's Build-Depends was written
+    without libcairo2-dev and libwayland-dev, and without a word about it
+    (section 696). Its witness is the file the linker takes, which the same
+    -dev package ships. A name whose file is not found comes with None.
+    """
+	modules, libs = set(), set()
+	for t, res in resolutions.items():
+		proposed = (res or {}).get("proposed", {})
+		modules |= {v[0] for v in proposed.values() if v[0]}
+		libs |= {lib for lib in [*(res or {}).get("chosen", ()),
+		                         *(getattr(t, "declared_libs", None) or ())]
+		         if not (lib in proposed and proposed[lib][0])}
+	out = []
+	for module in sorted(modules):
+		pcdir = pkg.variable(module, "pcfiledir") if pkg else None
+		path = os.path.join(pcdir, module + ".pc") if pcdir else None
+		out.append((module, path if path and os.path.isfile(path) else None))
+	for lib in sorted(libs - modules):
+		if not _COMPILERS_OWN.fullmatch(lib):
+			out.append((lib, library_file(cfg, lib)))
+	return out
+
+
+def deb_build_depends(resolutions, pkg, cfg, tools=()):
 	"""The -dev packages behind the pkg-config modules this tree links,
     and the packages behind the tools the build runs.
 
@@ -28142,13 +28359,6 @@ def deb_build_depends(resolutions, pkg, tools=()):
     short of what a clean chroot has -- this machine has moc, so the
     build here could not notice.
     """
-	modules = set()
-	for res in resolutions.values():
-		if not res:
-			continue
-		for _lib, (module, _where, _hdr) in res.get("proposed", {}).items():
-			if module:
-				modules.add(module)
 	found, missing = set(), []
 
 	def owner_of(path):
@@ -28159,10 +28369,8 @@ def deb_build_depends(resolutions, pkg, tools=()):
 			return ""
 		return r.stdout.split(":", 1)[0].strip() if r.returncode == 0 else ""
 
-	for module in sorted(modules):
-		pcdir = pkg.variable(module, "pcfiledir") if pkg else None
-		path = os.path.join(pcdir, module + ".pc") if pcdir else None
-		owner = owner_of(path) if path and os.path.isfile(path) else ""
+	for module, path in package_witnesses(resolutions, pkg, cfg):
+		owner = owner_of(path) if path else ""
 		if owner:
 			found.add(owner)
 		else:
@@ -28460,7 +28668,7 @@ def eject_deb(targets, closures, resolutions, root, conf, cfg, pkg,
 			    f"One package for all three archives cannot be built from "
 			    f"it.")
 
-	build_deps, unmapped = deb_build_depends(resolutions, pkg, tools)
+	build_deps, unmapped = deb_build_depends(resolutions, pkg, cfg, tools)
 	if unmapped:
 		warn(f"Build-Depends could not be derived for "
 		     f"{', '.join(unmapped)}: dpkg does not know which package "
@@ -28884,7 +29092,7 @@ def gentoo_expression(expr):
 	return " ".join(gentoo_license(i) for i in expr.split(" and "))
 
 
-def gentoo_depends(resolutions, pkg):
+def gentoo_depends(resolutions, pkg, cfg):
 	"""category/name for each pkg-config module, by asking Portage.
 
     The same question dpkg answers for a .deb -- which package ships
@@ -28893,18 +29101,10 @@ def gentoo_depends(resolutions, pkg):
     says so beside an empty RDEPEND, rather than carrying a table of
     Gentoo's names that would go stale.
     """
-	modules = set()
-	for res in resolutions.values():
-		for _lib, (module, _where, _hdr) in (res or {}).get("proposed",
-		                                                    {}).items():
-			if module:
-				modules.add(module)
 	found, missing = set(), []
 	portageq = shutil.which("portageq")
-	for module in sorted(modules):
-		pcdir = pkg.variable(module, "pcfiledir") if pkg else None
-		path = os.path.join(pcdir, module + ".pc") if pcdir else None
-		if not portageq or not path or not os.path.isfile(path):
+	for module, path in package_witnesses(resolutions, pkg, cfg):
+		if not portageq or not path:
 			missing.append(module)
 			continue
 		try:
@@ -28970,7 +29170,7 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 		    f"sentence is the DESCRIPTION an ebuild requires, and fmake "
 		    f"will not invent one.")
 	refuse_to_overwrite(root, "gentoo", makefile)
-	rdepend, unmapped = gentoo_depends(resolutions, pkg)
+	rdepend, unmapped = gentoo_depends(resolutions, pkg, cfg)
 	rdepend += list(conf.gentoo.get("rdepend", []))
 	# Accounts are packages on Gentoo: acct-group/NAME and acct-user/NAME,
 	# depended on and written into the overlay beside this ebuild, with
@@ -28992,7 +29192,7 @@ def eject_ebuild(targets, closures, resolutions, root, conf, cfg, pkg,
 	if unmapped:
 		how = ("no portageq on this machine" if not shutil.which("portageq")
 		       else "Portage does not know which package ships them here")
-		warn(f"RDEPEND could not be derived for pkg-config module(s) "
+		warn(f"RDEPEND could not be derived for "
 		     f"{', '.join(unmapped)}: {how}. Name them in [gentoo] rdepend.")
 	services = sorted(conf.services.items())
 	for svc, sec in services:
@@ -29117,7 +29317,7 @@ def package_accounts(conf):
 	return groups, users
 
 
-def alpine_depends(resolutions, pkg):
+def alpine_depends(resolutions, pkg, cfg):
 	"""Alpine's -dev package for each pkg-config module, by asking apk.
 
     The same question dpkg and portageq answer, put to `apk info
@@ -29126,18 +29326,10 @@ def alpine_depends(resolutions, pkg):
     the ebuild does beside RDEPEND, rather than carrying a table of
     Alpine's names that would go stale.
     """
-	modules = set()
-	for res in resolutions.values():
-		for _lib, (module, _where, _hdr) in (res or {}).get("proposed",
-		                                                    {}).items():
-			if module:
-				modules.add(module)
 	found, missing = set(), []
 	apk = shutil.which("apk")
-	for module in sorted(modules):
-		pcdir = pkg.variable(module, "pcfiledir") if pkg else None
-		path = os.path.join(pcdir, module + ".pc") if pcdir else None
-		if not apk or not path or not os.path.isfile(path):
+	for module, path in package_witnesses(resolutions, pkg, cfg):
+		if not apk or not path:
 			missing.append(module)
 			continue
 		try:
@@ -29203,12 +29395,12 @@ def eject_apkbuild(targets, closures, resolutions, root, conf, cfg, pkg,
 			die(f"[service.{svc}] has no openrc script; Alpine's init is "
 			    f"OpenRC, and a package that ships a daemon without a way "
 			    f"to start it under it is one Alpine will not take.")
-	makedepends, unmapped = alpine_depends(resolutions, pkg)
+	makedepends, unmapped = alpine_depends(resolutions, pkg, cfg)
 	makedepends += list(conf.alpine.get("makedepends", []))
 	if unmapped:
 		how = ("no apk on this machine" if not shutil.which("apk")
 		       else "apk does not know which package ships them here")
-		warn(f"makedepends could not be derived for pkg-config module(s) "
+		warn(f"makedepends could not be derived for "
 		     f"{', '.join(unmapped)}: {how}. Name them in [alpine] "
 		     f"makedepends.")
 	# abuild's default subpackages, named where there is something for

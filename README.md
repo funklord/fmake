@@ -103,7 +103,9 @@ agreed on one, which is the gap fmake is built for.
 The target is desktop applications and tools, and the intent is that they
 build with no build file even when they are awkward ones: Qt programs,
 where `Q_OBJECT`, `#include "ui_*.h"` and the resource paths you open are
-the declarations and moc, uic and rcc follow from them; trees that ship
+the declarations and moc, uic and rcc follow from them; Wayland programs,
+where `#include "xdg-shell-client-protocol.h"` is the declaration and
+wayland-scanner follows from it; trees that ship
 prebuilt `.a` archives; libraries that have to be installed with a `SONAME`
 that still resolves afterwards; C++20 named modules, where the compile
 order is a levelisation of the `import` graph and no build file states it.
@@ -307,6 +309,7 @@ is not in the sources.
 | What an exclude removes | **Both** — the sources under it and the include directories inferred from it | `[project] include-dirs` names one back |
 | Qt: what to moc, uic, rcc | **Always** — `Q_OBJECT` in the text, `.ui` and `.qrc` by extension | `[toolchain] moc` to name a different one |
 | Rust: what a crate contains | **Always** — the root plus what `mod` draws in | `[target.*] name` where the directory name is wrong |
+| Wayland: protocol headers and their code | **Almost always** — `NAME-client-protocol.h` names `NAME.xml`, in the tree or installed, and wayland-scanner writes it | `[generate.*]` where the header has another name |
 | situ: which schemas to compile | **Always** — a source includes the header a schema would write | `[situ] flags` for the rung |
 | Vendored submodules | **Always** — `.gitmodules`, fetched before the tree is read | `--no-submodules` declines it |
 | A project vendored twice | **Always** — the nested copy of a repository a shallower submodule already is, left out and named | `[project] exclude` the top copy to build the nested one |
@@ -315,7 +318,7 @@ is not in the sources.
 | Which programs are tests | **Sometimes** — a test directory or a `test_` name; `tests/live/` is the `live` group | `@test`, `@test no` |
 | Which programs ship | **Sometimes** — every program does, a module never does, and a program under `example/` does not | `@install no`, `@install yes`, `[target.*] install` |
 | A file standing in for libc | **Reported, never guessed** — yours is linked and said, a vendored one is refused, and one beside another program's `main()` is that program's alone | `@interpose`, `@kind module`, `[project] exclude` |
-| Generated sources | **Never** — a generator is a command nobody can infer | `[generate.*]`, `@rule`, `fmake.mk` |
+| Other generated sources | **Never** — a generator is a command nobody can infer | `[generate.*]`, `@rule`, `fmake.mk` |
 | A macro the build injects | **Never** — `-DVERSION=...` is not in the sources; where a CMake, qmake, meson, autoconf or make file of the tree passes it, the error quotes that line | `[project] defines`, `$file(VERSION)` |
 | Public headers to install | **Never** — which headers are API is a decision | `@headers` |
 | A published version and `.pc` | **Never** — a version is chosen, not discovered | `@version`, `[target.*] version` |
@@ -1729,7 +1732,7 @@ under `DEBUG`. That is what makes it able to override a file's own
 replaces them too. Only `[project] cflags` in `fmake.toml` **adds** — with
 it, `-Wall` builds with `-Os -Wall`.
 
-**Generated headers other than `ui_*.h`.** A header produced by your own
+**Generated headers other than `ui_*.h` and Wayland's.** A header produced by your own
 generator has to be declared with a `[generate.*]` rule or a pattern rule in
 `fmake.mk`; the include scan cannot follow what does not exist yet.
 

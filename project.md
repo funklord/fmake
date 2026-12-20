@@ -744,6 +744,8 @@ that had been green about nothing for five commits ·
 [692. A main() with its types after the list](#692-a-main-with-its-types-after-the-list)
 [693. A macro the tree's own build passes](#693-a-macro-the-trees-own-build-passes)
 [694. A release's directory, and a bystander blamed](#694-a-releases-directory-and-a-bystander-blamed)
+[695. A Wayland protocol's header names its XML](#695-a-wayland-protocols-header-names-its-xml)
+[696. A library with no .pc is a build dependency too](#696-a-library-with-no-pc-is-a-build-dependency-too)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51764,3 +51766,80 @@ failed to compile, and is named as the reason only there.
 
 Cases `an_unpacked_release_is_named_without_its_version` and
 `a_root_that_did_not_compile_is_why_nothing_was_built`.
+
+## 695. A Wayland protocol's header names its XML
+
+Section 1 wants a normal desktop program to need no build file, and a
+Wayland one always did. It includes `xdg-shell-client-protocol.h`, which no
+package installs and few trees carry: the program's build runs
+wayland-scanner on the protocol's XML, for the header and again for the
+code behind it. Of seventeen released programs tried, none built, and
+fifteen include such a header.
+
+The README filed this under generators, "a command nobody can infer". But
+an include of `ui_x.h` names `x.ui`, and this one names its XML as exactly:
+in the fifteen the stem is the file's, in the tree or in the installed
+`wayland-protocols`, with one header excepted. Only what follows the stem
+varies, since each build names its own output: `-client-protocol.h`,
+`-client-header.h`, `-protocol.h`, or nothing.
+
+**The rules are put where `[generate.*]` ones are** (`protocol_rules`), so
+the dry run, both ejected builds and the freshness check needed no code of
+their own. The files go to `.fmake/protocol`, and to `build/protocol` in an
+ejected build. A Debian package is given what ships wayland-scanner and
+each installed protocol as build dependencies.
+
+- **The tree's XML before an installed one**: it is the version the program
+  was written against.
+- **A protocol that another mentions is written too.** A layer surface can
+  be given an `xdg_popup`, so its code refers to `xdg_popup_interface` in a
+  program that never heard of popups. Every such program's build lists
+  `xdg-shell.xml` for that and nothing else. The XML says which interfaces
+  it takes as arguments, so they are looked up.
+- **Client unless told otherwise.** The word is usually in the name. Where
+  it is not, the header is the server's only in a tree that includes
+  `wayland-server` and never `wayland-client`.
+- **Nothing is written for a header the tree has**, or one a rule of the
+  tree's writes, or an XML file with no `<protocol name=`.
+
+grim, slurp, wtype and wlr-randr now build from their tarballs alone. Of
+the other eleven, what is left is not this: libraries this machine lacks,
+a `config.h`, or a macro section 693 points at. The exception is wev's
+`wayland-tablet-protocol.h`, written from `tablet-unstable-v2.xml`. Nothing
+could guess that, and fmake says which line of wev's Makefile writes it.
+
+**Not done: a D-Bus adaptor.** Qt's qdbusxml2cpp is as common (featherpad,
+screengrab), but the name of its header and the class it adapts are chosen
+in the build file: `featherpadadaptor.h` comes from
+`org.featherpad.Application.xml`. A `[generate.*]` rule says it.
+
+With it, section 679's search for what writes a header looks in the build
+files down to the one that wanted it, and not at the root alone:
+wl-clipboard's `config.h` is written by `src/meson.build`.
+
+Case `a_wayland_protocol_header_is_written_from_its_xml`.
+
+## 696. A library with no .pc is a build dependency too
+
+Found by packaging slurp with section 695's build. `--eject deb` wrote a
+Build-Depends of debhelper, wayland-scanner and the protocols, and neither
+cairo nor wayland, which the program links. It was derived from the
+pkg-config modules the includes propose, and a library whose headers are on
+the compiler's own path is found by its symbols with no module in it. The
+package built here, where the libraries are installed, and would have failed
+in a clean chroot. Nothing said so.
+
+`package_witnesses` now gives each packager a file to ask about for every
+library linked: the `.pc` where there is a module, and otherwise the file
+the linker takes, asked of the compiler. The same `-dev` package ships both.
+One that cannot be placed is reported, as a module was. What a Debian
+builder always has -- libc, libm, the compiler's own -- is left out.
+
+The three packagers had a copy each of the loop that collected the modules,
+so the ebuild and the APKBUILD had the same gap, and share the function.
+Only dpkg's answer was tested, since neither Portage nor apk is here.
+
+slurp 1.5.0's tarball, with a maintainer, a description and a licence text,
+now gives a `.deb` whose five dependencies are right.
+
+Case `a_library_found_by_its_symbols_is_a_build_dependency`.
