@@ -5208,6 +5208,10 @@ def prune_generated(root, subdir, keep, since=None):
 			pass
 
 
+# Headers moc failed on in this run, for the link that then fails.
+MOC_FAILED = set()
+
+
 def run_moc(root, jobs, moc, flags, cache, dry_run=False, origin=None,
             predefs=None):
 	"""Run moc where its input changed. Returns the outputs that now exist.
@@ -5275,9 +5279,18 @@ def run_moc(root, jobs, moc, flags, cache, dry_run=False, origin=None,
 			    f"and cannot run here; name the build machine's with "
 			    f"[toolchain] moc in {CONF_FILE}.")
 		if res.returncode != 0:
+			# One header moc cannot read is a class with no meta-object,
+			# and a question for what links that class only: copyq's
+			# plugins stopped the tree, programs that never touch them
+			# included (section 705). Not stored, so it is tried again.
 			if res.stderr.strip():
 				PROGRESS.write(res.stderr)
-			die(f"moc failed on {src}")
+			warn(f"moc failed on {src}: what it declares has no "
+			     f"meta-object, so a program linking it will not link")
+			MOC_FAILED.add(src)
+			if os.path.isfile(abs_out):
+				os.remove(abs_out)
+			continue
 		# Emptiness is the signal, not absence. Told to write to a real path
 		# moc creates the file and then writes nothing to it, so a Q_OBJECT
 		# the scan saw and moc's preprocessor did not -- one behind an #if 0
@@ -23834,7 +23847,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# is a missing library. Offering --ldflags for a meta-object this
 		# tree was supposed to generate sends the reader to install
 		# something that does not exist.
-		if hidden_moc:
+		if MOC_FAILED and not hidden_moc:
+			note(f"moc failed on {', '.join(sorted(MOC_FAILED)[:3])} above, "
+			     f"so the classes there have no meta-object: that is the "
+			     f"first thing to fix, and a library will not supply it")
+		elif hidden_moc:
 			note("write Q_OBJECT in the class rather than reaching it "
 			     "through another macro: moc's preprocessor finds it either "
 			     "way, but what decides to run moc is a token search")

@@ -754,6 +754,7 @@ that had been green about nothing for five commits ·
 [702. Data a header defines in every file](#702-data-a-header-defines-in-every-file)
 [703. Translations a resource embeds](#703-translations-a-resource-embeds)
 [704. The directory a qualified include names, for moc](#704-the-directory-a-qualified-include-names-for-moc)
+[705. A header moc cannot read](#705-a-header-moc-cannot-read)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52048,7 +52049,24 @@ The directory a qualified include of a tree header names is now given too:
 tree's. copyq goes on to the questions its build answers itself: which
 platform directory, `x11/` or `dummy/`, and the optional KDE notifications.
 
-Not changed: one header that moc cannot read still stops the tree, where a
-source that does not compile stops only the programs that need it.
+One header that moc cannot read stopped the whole tree, where a source that
+does not compile stops only the programs that need it. Section 705 changed
+that.
 
 Case `moc_finds_a_header_a_qualified_include_names`.
+
+## 705. A header moc cannot read
+
+`moc failed on X` ended the build, whatever X was: one of copyq's plugins,
+which none of its programs links, would have stopped all of them. A source
+that does not compile stops only the programs that need it, and a header moc
+cannot read is the same question: its classes have no meta-object, and only
+what links them is affected.
+
+So moc's failure is said, with moc's own error, and the build goes on. A
+program that links such a class fails at the link, and the ending names moc
+and not a library. The failure is not remembered, so the next build tries
+moc again. Where nothing links the class the build succeeds, with the
+warning above it.
+
+Case `a_header_moc_cannot_read_stops_only_what_links_it`.

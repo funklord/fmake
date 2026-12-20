@@ -4341,6 +4341,41 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def a_header_moc_cannot_read_stops_only_what_links_it(t):
+	"""Section 705. One plugin header moc could not parse stopped copyq's
+	whole tree, where a source that does not compile stops only the
+	programs that need it. The program beside it builds and runs; the one
+	that links the class fails, and its failure names moc rather than a
+	library."""
+	_need_qt()
+	t.write("plugins/bad/bad.h", "#pragma once\n#include <QObject>\n"
+	        "class Bad : public QObject\n{\n\tQ_OBJECT\n"
+	        "\tQ_PLUGIN_METADATA(IID NOT_DEFINED_ANYWHERE)\n};\n")
+	t.write("plugins/bad/bad.cpp", '#include "bad.h"\n')
+	t.write("main.cpp", "#include <QCoreApplication>\n#include <QObject>\n"
+	        "class Good : public QObject { Q_OBJECT };\n"
+	        "int main(int c, char **v){ QCoreApplication a(c, v); Good g;"
+	        " return 0; }\n#include \"main.moc\"\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"a header nothing links stopped the build: {out}")
+	check("moc failed on plugins/bad/bad.h" in out,
+	      f"the failure was not said: {out}")
+	check(t.run(os.path.basename(t.dir)).returncode == 0,
+	      "the program beside it does not run")
+	t.write("use.cpp", "#include <QCoreApplication>\n"
+	        '#include "plugins/bad/bad.h"\n'
+	        "int main(int c, char **v){ QCoreApplication a(c, v); Bad b;"
+	        " return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "use did not link" in out
+	      and "moc failed on plugins/bad/bad.h above" in out
+	      and "--ldflags" not in out,
+	      f"the program linking the class was not told why: {out}")
+
+
+@case
 def moc_finds_a_header_a_qualified_include_names(t):
 	"""Section 704. copyq's plugin headers say
 	`Q_PLUGIN_METADATA(IID COPYQ_PLUGIN_ITEM_LOADER_ID)', a macro defined
