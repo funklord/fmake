@@ -10607,7 +10607,9 @@ def _build_file_define(name, root, blame):
 	     passed + r"|\.set(?:10|_quoted)?\([ \t\n]*'" + word),
 	    ((".pro", ".pri"), re.M,
 	     r"^[^#\n]*\bDEFINES[ \t]*[+*]?=(?:[^\n]*\\\n)*[^\n]*?" + word),
-	    (("configure.ac", "configure.in"), re.M, autoconf),
+	    # And `CFLAGS="$CFLAGS -DSRC_DIR=..."' in configure.ac (ltris).
+	    (("configure.ac", "configure.in"), re.M,
+	     autoconf + r"|^[^#\n]*?" + passed),
 	    (("Makefile", "GNUmakefile", "makefile", "Makefile.am", ".mk"),
 	     re.M, r"^[^#\n]*?" + passed),
 	    ((".h.in", ".hpp.in", ".h.cmake"), re.M, template),

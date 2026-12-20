@@ -4886,7 +4886,9 @@ def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
 	        ("configure.ac", "AC_INIT([x],[1])\n"
 	         "AC_DEFINE([APP_WORD], [\"hi\"], [the word])\n", 2),
 	        ("configure.ac", "AC_INIT([x],[1])\n"
-	         "AC_DEFINE(APP_WORD, \"hi\", [the word])\n", 2)):
+	         "AC_DEFINE(APP_WORD, \"hi\", [the word])\n", 2),
+	        ("configure.ac", "AC_INIT([x],[1])\n"
+	         'CFLAGS="$CFLAGS -DAPP_WORD=\\\"$w\\\""\n', 2)):
 		out = said_with(name, text)
 		check(f"{name}:{line}: " in out and "APP_WORD comes from this "
 		      "tree's own build" in out,

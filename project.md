@@ -51966,6 +51966,9 @@ tree's. ninja 1.13.2 builds and runs from its tarball.
 
 With it, section 693's search reads `Makefile.linux` and its kind: entr
 keeps a makefile per system, and its `RELEASE` is passed in them.
+And a `-DNAME` on a line of `configure.ac`, as ltris writes
+`CFLAGS="$CFLAGS -DSRC_DIR=..."`, which only `AC_DEFINE` had been looked for
+in.
 
 Case `a_tree_header_named_like_a_system_one_does_not_answer_angle_brackets`.
 
