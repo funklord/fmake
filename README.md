@@ -243,7 +243,8 @@ reviews. It says what it is fetching, since a clone is not a compile, and
 it stops rather than building less: an unpacked archive carries
 `.gitmodules` and none of the contents, and a build that carried on there
 would report the missing pieces as errors in your own sources.
-`--no-submodules` declines all of it.
+`--no-submodules` declines all of it. A directory that already has the
+files, and no checkout of its own, is built as it is.
 
 **A submodule of a submodule is fetched one level at a time**, so a
 nested copy of something your tree already vendors is never cloned.
@@ -315,7 +316,7 @@ is not in the sources.
 | Which programs ship | **Sometimes** — every program does, a module never does, and a program under `example/` does not | `@install no`, `@install yes`, `[target.*] install` |
 | A file standing in for libc | **Reported, never guessed** — yours is linked and said, a vendored one is refused, and one beside another program's `main()` is that program's alone | `@interpose`, `@kind module`, `[project] exclude` |
 | Generated sources | **Never** — a generator is a command nobody can infer | `[generate.*]`, `@rule`, `fmake.mk` |
-| A macro the build injects | **Never** — `-DVERSION=...` is not in the tree | `[project] defines`, `$file(VERSION)` |
+| A macro the build injects | **Never** — `-DVERSION=...` is not in the sources; where a CMake, qmake, meson, autoconf or make file of the tree passes it, the error quotes that line | `[project] defines`, `$file(VERSION)` |
 | Public headers to install | **Never** — which headers are API is a decision | `@headers` |
 | A published version and `.pc` | **Never** — a version is chosen, not discovered | `@version`, `[target.*] version` |
 | A cross toolchain | **Never** — the compiler is a choice about the target | `[toolchain]`, `$CC` |

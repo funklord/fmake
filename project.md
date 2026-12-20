@@ -740,6 +740,10 @@ that had been green about nothing for five commits ·
 [688. An excused failure is remembered](#688-an-excused-failure-is-remembered)
 [689. The installed fmake is started compiled](#689-the-installed-fmake-is-started-compiled)
 [690. What a static library needs](#690-what-a-static-library-needs)
+[691. A submodule whose files are there](#691-a-submodule-whose-files-are-there)
+[692. A main() with its types after the list](#692-a-main-with-its-types-after-the-list)
+[693. A macro the tree's own build passes](#693-a-macro-the-trees-own-build-passes)
+[694. A release's directory, and a bystander blamed](#694-a-releases-directory-and-a-bystander-blamed)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -17714,11 +17718,11 @@ and cannot cost anything where nobody writes it.
 
 ### The general fix, its cost, and whose call it is
 
-K&R is deliberately not in the pattern: `int main(argc, argv) int argc;
-char **argv; {` puts declarations between the list and the brace, and
-matching those means a much wider pattern for a form C23 removed. What
-would catch it -- and every spelling nobody has thought of yet -- is
-already half built.
+(K&R is in the pattern since section 692.) It was deliberately left out:
+`int main(argc, argv) int argc; char **argv; {` puts declarations between
+the list and the brace, and matching those means a much wider pattern for a
+form C23 removed. What would catch it -- and every spelling nobody has
+thought of yet -- is already half built.
 
 **fmake lets the object settle `main` in one direction only.** A target
 whose object turns out not to export `main` is caught, reported and
@@ -51311,7 +51315,7 @@ tool `agent-a88b...-<dir>`.
    was called;
 2. for a linked worktree with no remote, the main checkout's directory,
    read from `--git-common-dir`;
-3. the directory, as before -- also for a subdirectory of a checkout,
+3. the directory, less a release's version (section 694) -- also for a subdirectory of a checkout,
    which is a project of its own when fmake is pointed at it, and for a
    tree with no git at all (`git archive` copies, tarballs, the suite).
 
@@ -51666,3 +51670,97 @@ says *needed by -ltop* under what was added.
 Case `what_a_static_library_needs_is_linked_too`. The same pass gave the
 suite a cache of its own, as it had been leaving two directories in the
 user's for every run.
+
+## 691. A submodule whose files are there
+
+`test-run` copies a tree with its submodules' files and without their
+`.git`, and fmake stopped in that copy of nine of this workspace's trees:
+git reports the submodule as not initialised, fmake asked it to clone, and
+git will not clone into a directory that has something in it. The failure
+named git's refusal and not what to do, since there was nothing to do: the
+files were all there.
+
+A directory with files in it is built as it is, and a line says the commit
+was not compared. Both ejected builds have done so since they first carried
+a fetch, so the Makefile fmake wrote built a tree fmake refused. Hidden
+entries do not count as files: a build once run inside an empty submodule
+leaves `.fmake` there.
+
+Not handled: a submodule of such a submodule that is empty. `git submodule
+status` does not look inside one it has no checkout for, so what is missing
+shows as a missing header.
+
+Case `a_submodule_whose_files_are_there_is_not_fetched`.
+
+## 692. A main() with its types after the list
+
+Sections 692 to 694 are from building released programs out of Debian's
+archive with no build file, some forty of them: trees nobody here wrote.
+
+figlet 2.2.5 is two programs, and each opens `int main(argc,argv) int argc;
+char *argv[]; {`. Section 206 left that form out of `RE_MAIN`, as C23
+removed it and the pattern would be wide. The cost turned out to be more
+than a program built as a library: neither file rooted anything, so both
+went into one program, which was refused for defining `main` twice, with a
+stanza to paste that named the wrong one. figlet now builds from nothing.
+
+The pattern is not wide. The list must be bare names, and only declarations
+may stand between it and the brace, which a call cannot have. Over 18,457
+tracked C and C++ files in this workspace it changes one answer, zlib's
+`example.c` in a vendored copy, and that is such a main(). The search takes
+0.26 s in place of 0.10 on a file of 1.8 MB, the largest here.
+
+Case `a_main_with_its_types_after_the_list_roots_a_program`.
+
+## 693. A macro the tree's own build passes
+
+The commonest reason a released program stopped, of those whose libraries
+were installed: cutemaze, tetzle, connectagram, hexalate, peg-e, 2048-qt,
+featherpad, qtpass, vis, moon-buggy and xclip all use a macro their build
+passes with `-D`. The compiler says `'VERSIONSTR' was not declared`, or for
+one meant to be a string, `expected ')' before 'VERSION'`.
+
+There was advice already, for a name with VERSION in it where the tree has
+a `VERSION` file. Both bounds are there because an undeclared name is
+nearly always a fault in the source. A line in the tree's own build that
+passes the name is better evidence than either, and answers for any name.
+So `_build_file_define` looks for one in CMake, qmake, meson, autoconf and
+make files and in a `config.h.in`, at the root and down to the file that
+failed, and fmake quotes it beside the `[project] defines` to fill in:
+
+    VERSIONSTR and CUTEMAZE_DATADIR come from this tree's own build, which fmake does not run:
+       CMakeLists.txt:33: add_version_compile_definition(src/main.cpp VERSIONSTR)
+       CMakeLists.txt:145: set_property(SOURCE src/main.cpp ... CUTEMAZE_DATADIR="${datadir}")
+
+**The value is quoted and not taken.** It is computed more often than
+written, and reading another build system's files for what to build is the
+exception fmake does not make (sections 15 and 680). This is section 679's
+evidence, for a macro in place of a header.
+
+**A line that only uses the name is not evidence**: `${VERSION}`,
+`$(VERSION)` and `set(VERSION ...)` stand in every one of these trees too.
+The names autoconf defines without writing them, `PACKAGE_NAME` and its
+like, are traced to `AC_INIT`.
+
+With it, a `config.h` that only `configure.ac` names is said to be written
+by the tree's build. cmatrix's checkout has no `config.h.in`, as autoheader
+writes that too, and fmake suggested installing a package.
+
+Case `a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed`.
+
+## 694. A release's directory, and a bystander blamed
+
+**`vis-0.9/` built a program called `vis-0.9`.** With no git to ask, the
+project's name is the directory's (section 680), and a release unpacks into
+NAME-VERSION. The version is now left off, where it has a dot in it. A bare
+number is kept, so `sxiv-26` stays as it is: `exercise-3` has the same
+shape and is the third exercise.
+
+**`no target could be built: src/md5.c looks like a program and its object
+exports no main()`** was the last line for feh, whose `main.c` had failed
+on a missing `Imlib2.h`. `md5.c` has a test's main() behind an `#ifdef`,
+and is reported above as skipped. It is the reason only where nothing
+failed to compile, and is named as the reason only there.
+
+Cases `an_unpacked_release_is_named_without_its_version` and
+`a_root_that_did_not_compile_is_why_nothing_was_built`.

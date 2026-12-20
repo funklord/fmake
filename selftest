@@ -557,6 +557,54 @@ def a_program_named_after_its_directory_carries_the_project_name(t):
 
 
 @case
+def an_unpacked_release_is_named_without_its_version(t):
+	"""Section 694. A release unpacks into NAME-VERSION, so `vis-0.9/main.c'
+	built a program called `vis-0.9' and its tools `vis-0.9-NAME'.
+
+	A version has a dot in it here. The control is `exercise-3', which may
+	be the third exercise, and two names whose digits are their own."""
+	for made, want in (("vis-0.9", "vis"), ("2048-Qt-0.1.6", "2048-Qt"),
+	                   ("fmake-1.01-018", "fmake"), ("x_1.2rc1", "x"),
+	                   ("exercise-3", "exercise-3"), ("lua5.4", "lua5.4"),
+	                   ("qt-6.5-demo", "qt-6.5-demo")):
+		t.write(f"{made}/main.c", "int main(void){ return 0; }\n")
+		where = os.path.join(t.dir, made)
+		r = subprocess.run([FMAKE, "-C", where], capture_output=True,
+		                   text=True)
+		check(r.returncode == 0, f"{made} did not build: {r.stderr}")
+		check(os.path.isfile(os.path.join(where, want)),
+		      f"{made} did not build {want}: {r.stdout}")
+
+
+@case
+def a_root_that_did_not_compile_is_why_nothing_was_built(t):
+	"""Section 694. feh's main.c wanted a header this machine lacks, and the
+	last line said `no target could be built: src/md5.c looks like a
+	program', over a main() that is a test's, behind an #ifdef. nnn's
+	blamed src/icons-hash.c the same way. The bystander is worth its own
+	line, above, and is not the reason.
+
+	The control is the tree where it is: with nothing broken, the file is
+	named."""
+	t.write("aside.c", "/*! @kind exe */\n#ifdef TEST_ASIDE\n"
+	        "int main(void){ return 0; }\n#endif\n"
+	        "int aside(void){ return 0; }\n")
+	t.write("main.c", "#include <no_such_header_here.h>\n"
+	        "int main(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "no target could be built" in out,
+	      f"this built, or stopped elsewhere: {out}")
+	check("no target could be built:" not in out,
+	      f"a file that is not the cause was blamed: {out}")
+	os.unlink(os.path.join(t.dir, "main.c"))
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("no target could be built: aside.c" in out,
+	      f"where it is the cause it was not named: {out}")
+
+
+@case
 def the_project_name_is_the_checkouts_not_its_directorys(t):
 	"""Since section 677 the project's name is in front of every program
 	named after a directory, and it came from the directory: a qtty agent
@@ -4185,6 +4233,79 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 	out = t.fmake().stdout
 	check("defined by no file in this tree" not in out,
 	      f"a tree with no VERSION file was told what its version is: {out}")
+
+
+@case
+def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
+	"""Section 693. cutemaze, 2048-qt, vis, moon-buggy and xclip each stop
+	on a macro their own build passes, and the compiler says only that it
+	is undeclared, or `expected ')' before 'VERSION''. The line that passes
+	it is in the tree, so it is quoted.
+
+	The names here are not versions, since nothing about the name is the
+	evidence. Each build file is tried alone, with the spelling one of
+	those trees used. The controls are the files that only USE the name,
+	which every one of them also does, and a name no file mentions: an
+	undeclared name is nearly always a fault in the source, and must not be
+	answered with advice to define it."""
+	t.write("main.c", "#include <stdio.h>\n"
+	        'int main(void){ puts("x " APP_WORD); return APP_COUNT; }\n')
+
+	def said_with(name, text):
+		t.write(name, text)
+		r = t.fmake()
+		os.unlink(os.path.join(t.dir, name))
+		check(r.returncode != 0, f"built without its macros: {r.stdout}")
+		return r.stdout + r.stderr
+
+	for name, text, line in (
+	        ("CMakeLists.txt", "project(x)\nset_property(SOURCE main.c APPEND\n"
+	         "\tPROPERTY COMPILE_DEFINITIONS APP_WORD=\"${w}\")\n", 3),
+	        ("CMakeLists.txt", "add_definitions(-DAPP_WORD=\"${w}\")\n", 1),
+	        ("x.pro", "QT += widgets\nDEFINES += APP_WORD=\\\\\\\"hi\\\\\\\"\n", 2),
+	        ("Makefile", "W = hi\nCFLAGS += -DAPP_WORD=\\\"$(W)\\\"\n", 2),
+	        ("meson.build", "project('x', 'c')\nc = configuration_data()\n"
+	         "c.set_quoted('APP_WORD', 'hi')\n", 3),
+	        ("configure.ac", "AC_INIT([x],[1])\n"
+	         "AC_DEFINE([APP_WORD], [\"hi\"], [the word])\n", 2)):
+		out = said_with(name, text)
+		check(f"{name}:{line}: " in out and "APP_WORD comes from this "
+		      "tree's own build" in out,
+		      f"{name} passes the macro on line {line} and was not "
+		      f"quoted: {out}")
+		check("defines = ['APP_WORD=...']" in out,
+		      f"no remedy beside it: {out}")
+
+	for name, text in (
+	        ("CMakeLists.txt", "set(APP_WORD hi)\nmessage(\"${APP_WORD}\")\n"),
+	        ("Makefile", "APP_WORD = hi\nall:\n\techo $(APP_WORD)\n"),
+	        ("Makefile", "# was -DAPP_WORD=hi once\nall:\n")):
+		out = said_with(name, text)
+		check("tree's own build, which" not in out,
+		      f"{name} passes nothing and was quoted: {out}")
+
+	# Two in one file, of which the build passes one.
+	t.write("main.c", "int main(void){ return APP_ONE + APP_TWO; }\n")
+	out = said_with("Makefile", "CFLAGS += -DAPP_TWO=2\n")
+	check("defines = ['APP_TWO=...']" in out,
+	      f"the second undeclared name in a file was not answered, or the "
+	      f"first was: {out}")
+
+	# Autoconf's own names, whose values are the arguments of AC_INIT and
+	# which stand nowhere in the file.
+	t.write("main.c", "#include <stdio.h>\n"
+	        'int main(void){ puts(PACKAGE_NAME); return 0; }\n')
+	out = said_with("configure.ac", "dnl\nAC_INIT(moon, 1.0)\n")
+	check("configure.ac:2: AC_INIT(moon, 1.0)" in out,
+	      f"PACKAGE_NAME was not traced to AC_INIT: {out}")
+
+	# And a header only configure.ac names: autoheader writes even its
+	# template, so a checkout has no config.h.in (cmatrix).
+	t.write("main.c", '#include "config.h"\nint main(void){ return 0; }\n')
+	out = said_with("configure.ac", "AC_INIT(moon, 1.0)\n"
+	                "AM_CONFIG_HEADER(config.h)\n")
+	check("configure.ac:2 writes it" in out,
+	      f"config.h was taken for a package's: {out}")
 
 
 @case
@@ -8972,6 +9093,41 @@ def a_modern_main_still_roots_a_program(t):
 	              'int main() try { printf("3\\n"); return 0; }\n'
 	              "catch (...) { return 1; }\n",
 	              "3\n", "a function-try main()")
+
+
+@case
+def a_main_with_its_types_after_the_list_roots_a_program(t):
+	"""Section 692. figlet 2.2.5 is two programs, each opening
+
+        int main(argc,argv)
+        int argc;
+        char *argv[];
+        {
+
+    and neither was recognised, so the tree was one program that nobody
+    wrote: both files in it, refused for defining `main' twice. Both
+    programs are built here, each with its own copy of a shared name.
+
+    The control is a file that calls main() with bare names, which is as
+    close as a call comes to the shape. It roots nothing, and were it
+    taken for a program its object would be reported as having no main()."""
+	for name in ("one", "two"):
+		t.write(f"{name}.c", "#include <stdio.h>\nint shared;\n"
+		        "int main(argc,argv)\nint argc;\nchar *argv[];\n{\n"
+		        f'\tprintf("{name} %d\\n", argc + shared);\n\treturn 0;\n}}\n')
+	t.write("again.c", "int main(int, char **);\n"
+	        "int again(int argc, char **argv)\n"
+	        "{\n\tint r = main(argc, argv);\n\t{ r++; }\n\treturn r;\n}\n")
+	r = t.fmake()
+	said = r.stdout + r.stderr
+	check(r.returncode == 0, f"two K&R programs did not build: {said}")
+	for name in ("one", "two"):
+		check(os.path.exists(os.path.join(t.dir, name)),
+		      f"{name}.c rooted no program: {said}")
+		check(t.run(name).stdout == f"{name} 1\n",
+		      f"{name} is not its own program")
+	check("again.c looked like" not in said,
+	      f"a call to main() was taken for a definition: {said}")
 
 
 @case
@@ -43447,6 +43603,56 @@ def a_submodule_that_cannot_be_fetched_stops_the_build(t):
 	check("vendor" not in (anyway.stdout + anyway.stderr).split("main.c")[0]
 	      or anyway.returncode != 0,
 	      "--no-submodules should proceed to the build itself")
+
+
+@case
+def a_submodule_whose_files_are_there_is_not_fetched(t):
+	"""Section 691. A copy of a working tree can hold a submodule's files
+	and not the `.git' beside them: test-run makes one for every suite it
+	runs, and ten of this workspace's trees stopped in it on
+
+        fatal: destination path 'flog' already exists and is not an
+        empty directory.
+
+	Both ejected builds already fetched only into an empty directory, so
+	the Makefile fmake wrote built a tree fmake refused.
+
+	The url leads nowhere, so a fetch that is tried fails. The control is
+	the same checkout with the files taken out again, which must still try:
+	a directory holding nothing but fmake's own `.fmake' is empty too."""
+	if not shutil.which("git"):
+		raise Skip("git not installed")
+
+	def git(*a):
+		return subprocess.run(["git", "-C", t.dir, *a],
+		                      capture_output=True, text=True)
+	t.write("main.c", '#include "vendor/lib.h"\nint main(void){ return f(); }\n')
+	t.write(".gitmodules", '[submodule "vendor"]\n\tpath = vendor\n'
+	        '\turl = file:///nowhere/at/all.git\n')
+	# The index alone says what a submodule is at, so nothing is committed.
+	git("init", "-q", ".")
+	git("add", "main.c", ".gitmodules")
+	git("update-index", "--add", "--cacheinfo", "160000," + "1" * 40
+	    + ",vendor")
+	row = git("submodule", "status").stdout
+	check(row.startswith("-" + "1" * 40),
+	      f"git does not call the submodule uninitialised, so this proves "
+	      f"nothing: {row!r}")
+
+	t.write("vendor/lib.h", "int f(void);\n")
+	t.write("vendor/lib.c", "int f(void){ return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"the files are there and it stopped: {out}")
+	check("the submodule vendor is files with no checkout" in out,
+	      f"nothing says the commit was not compared: {out}")
+
+	shutil.rmtree(os.path.join(t.dir, "vendor"))
+	t.write("vendor/.fmake/cache", "")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "SUB vendor" in out,
+	      f"an empty submodule was not fetched: {out}")
 
 
 @case

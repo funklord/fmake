@@ -1437,15 +1437,19 @@ def _module_imports(code):
 # loses one -- so it is found by construction, like sections 203 and 204,
 # and costs nothing where nobody writes it.
 #
-# K&R still roots nothing: `int main(argc, argv) int argc; char **argv; {'
-# puts declarations between the list and the brace, and allowing those
-# would be a much wider pattern for a form C23 removed. Section 206 says
-# what would catch it instead -- the object exports `main', and fmake
-# already reads that.
-RE_MAIN = re.compile(r'(?:^|[;}\s])main[ \t\n]*\([^;{)]*\)'
+# K&R stands apart, as its own alternative: `int main(argc, argv) int argc;
+# char **argv; {' puts declarations between the list and the brace. Section
+# 206 left it out as a form C23 removed, and figlet is written in it: its
+# two programs rooted nothing, so the whole tree was one program of neither
+# (section 692). The list must be bare names, with no type among them, and
+# what follows must be declarations to the brace, which no call can be.
+RE_MAIN = re.compile(r'(?:^|[;}\s])main[ \t\n]*\((?:[^;{)]*\)'
                      r'(?:[ \t\n]*(?:const|noexcept|override|final))*'
                      r'(?:[ \t\n]*->[ \t\n]*[^\W\d][\w:<>, \t]*)?'
-                     r'(?:[ \t\n]*try)?[ \t\n]*\{', re.M)
+                     r'(?:[ \t\n]*try)?[ \t\n]*\{'
+                     r'|[ \t\n]*[^\W\d]\w*(?:[ \t\n]*,[ \t\n]*[^\W\d]\w*)*'
+                     r'[ \t\n]*\)(?:[ \t\n]*[^\W\d][\w \t\n*\[\],]*;)+'
+                     r'[ \t\n]*\{)', re.M)
 
 # Windows has three more spellings of main(), and `_tmain' and `_tWinMain'
 # are tchar.h's macros for them. A scan of its own rather than more words in
@@ -10156,6 +10160,110 @@ def _headers_in_tree(name, headers):
 _RECIPE_FILES = ("Makefile.am", "CMakeLists.txt", "meson.build", "Makefile")
 
 
+# Every spelling of "nothing defines this name". The last is a macro meant to
+# be a string, met by a compiler between two others: `puts ("x " VERSION)' is
+# `expected \')' before 'VERSION\'', which names the macro and not the cause.
+RE_NAME_MISSING = re.compile(
+    "error: (?:" + _Q + r"([^\W\d]\w*)" + _Q + " (?:undeclared|was not "
+    "declared in this scope)|use of undeclared identifier " + _Q
+    + r"([^\W\d]\w*)" + _Q + "|expected .{1,40} before " + _Q
+    + r"([^\W\d]\w*)" + _Q + ")")
+
+# What autoconf and automake define without the name standing anywhere in
+# configure.ac: the arguments of these two calls are the values.
+_AC_INIT_NAMES = frozenset(("PACKAGE_NAME", "PACKAGE_VERSION",
+                            "PACKAGE_STRING", "PACKAGE_TARNAME",
+                            "PACKAGE_BUGREPORT", "PACKAGE_URL",
+                            "PACKAGE", "VERSION"))
+
+
+def _build_file_define(name, root, blame):
+	"""Where this tree's own build gives a macro its value, or None.
+
+    (place, text): `path:line' and the line. A program whose CMake, qmake,
+    meson, autoconf or make build passes `-DVERSIONSTR=...' does not
+    compile without it, and the compiler says only that the name is
+    undeclared. The value is not taken: those files compute it. But the
+    line saying where it comes from is there to be read, and an undeclared
+    name nobody defines -- a fault in the source -- has no such line,
+    which is what lets this answer for any name (section 693).
+
+    Only a place that DEFINES the name counts. `${VERSION}' and
+    `$(VERSION)' use it, and a make variable called VERSION is not a macro
+    until something passes it on.
+    """
+	word = r"(?<![\w{($])" + re.escape(name) + r"(?!\w)"
+	passed = r"-D[ \t]*[\"']?" + re.escape(name) + r"(?!\w)"
+	cmake = passed + r"|\w*compile_definitions?\w*\b[^)]*?" + word
+	autoconf = r"^[ \t]*AC_DEFINE(?:_UNQUOTED)?\(\[?" + word
+	if name in _AC_INIT_NAMES:
+		autoconf += r"|^[ \t]*AC_INIT\("
+	template = r"^[ \t]*#[ \t]*(?:undef|\w*define\w*)[ \t]+" + word
+	tests = (
+	    (("CMakeLists.txt", ".cmake"), re.I, cmake),
+	    (("meson.build",), re.M,
+	     passed + r"|\.set(?:10|_quoted)?\([ \t\n]*'" + word),
+	    ((".pro", ".pri"), re.M,
+	     r"^[^#\n]*\bDEFINES[ \t]*[+*]?=(?:[^\n]*\\\n)*[^\n]*?" + word),
+	    (("configure.ac", "configure.in"), re.M, autoconf),
+	    (("Makefile", "GNUmakefile", "makefile", "Makefile.am", ".mk"),
+	     re.M, r"^[^#\n]*?" + passed),
+	    ((".h.in", ".hpp.in", ".h.cmake"), re.M, template),
+	)
+	# The root, then down to the file that wanted it: a build file beside
+	# the source is the nearer witness, and the root's is the likelier one.
+	dirs, at = [""], ""
+	for part in os.path.dirname(blame or "").split("/"):
+		if part:
+			at = os.path.join(at, part)
+			dirs.append(at)
+	for d in dirs:
+		try:
+			names = sorted(os.listdir(os.path.join(root, d)))
+		except OSError:
+			continue
+		for files, flags, pat in tests:
+			for f in names:
+				if not any(f == x or x.startswith(".") and f.endswith(x)
+				           for x in files):
+					continue
+				path = os.path.join(root, d, f)
+				try:
+					if (not os.path.isfile(path)
+					        or os.path.getsize(path) > 4 << 20):
+						continue
+					with open(path, errors="replace") as fh:
+						text = fh.read()
+				except OSError:
+					continue
+				m = re.search(pat, text, flags)
+				if not m:
+					continue
+				# The line the name is on, which for a call spread
+				# over several is the last one matched; AC_INIT's own
+				# line where the name is not written at all.
+				n = text.count("\n", 0, m.end())
+				return (f"{os.path.join(d, f)}:{n + 1}",
+				        text.splitlines()[n].strip())
+	return None
+
+
+def _defines_of_the_build(hit, root, said):
+	"""[(name, place, line)] for the undeclared names the tree's own build
+	supplies, over every file in one group of failures."""
+	out = []
+	for u, err in hit[:20]:
+		for m in RE_NAME_MISSING.finditer(err):
+			name = m.group(1) or m.group(2) or m.group(3)
+			if name in said or len(out) >= 8:
+				continue
+			said.add(name)
+			found = _build_file_define(name, root, u.rel)
+			if found:
+				out.append((name, *found))
+	return out
+
+
 def _tree_directory_of(name, root, blame, cfg):
 	"""The tree's own directory a missing header's path names, or None.
 
@@ -10218,6 +10326,10 @@ def _tree_build_writes(name, root, blame):
 		 r"configure_file\s*\([^)]*(?<![\w.-])" + word + r"(?![\w.-])"),
 		(("meson.build",), 0,
 		 r"output\s*:\s*['\"]" + word + r"['\"]"),
+		# A checkout carries no `config.h.in': autoheader makes that too.
+		(("configure.ac", "configure.in"), re.M,
+		 r"^[ \t]*A[CM]_CONFIG_HEADERS?\([^)]*(?<![\w.-])" + word
+		 + r"(?![\w-])"),
 	)
 	for files, flags, pat in tests:
 		for f in files:
@@ -11207,6 +11319,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 						break
 			groups.setdefault(first or err.strip()[:200], []).append((u, err))
 		say()
+		_asked = set()      # undeclared names already looked up
 		for msg, hit in sorted(groups.items(), key=lambda kv: -len(kv[1])):
 			first_unit, first_err = hit[0]
 			warn(f"{msg}" if msg else "compilation failed")
@@ -11652,6 +11765,20 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 					     f"from that file, so the number stays in one "
 					     f"place")
 
+			# A VERSION file has just answered for its own name.
+			if found_version:
+				_asked.add(found_version[0])
+			_given = _defines_of_the_build(hit, root, _asked)
+			if _given:
+				_names = [n for n, _p, _l in _given]
+				note(f"{' and '.join(_names) if len(_names) < 3 else ', '.join(_names)}"
+				     f" {'comes' if len(_names) == 1 else 'come'} from this "
+				     f"tree's own build, which fmake does not run:")
+				for _n, _p, _l in _given:
+					note(f"   {_p}: {_l[:100]}")
+				_fill = ", ".join(f"'{n}=...'" for n in _names)
+				note(f"[project] defines = [{_fill}] in {CONF_FILE} says "
+				     f"it here; a string keeps its quotes, 'NAME=\"text\"'")
 			if VERBOSE or len(groups) == 1 and len(hit) == 1:
 				PROGRESS.write(first_err)
 			elif len(hit) > 1:
@@ -20837,6 +20964,14 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				# no target has a real answer to give.
 					cache.save()
 					return build(args, _bootstrapping, True)
+				if mirage and broken:
+					# A root that did not compile is why there is no
+					# program, and it is named above. The mirage is a
+					# bystander: feh stopped on a missing Imlib2.h and
+					# the last line blamed src/md5.c, whose main() is a
+					# test's, behind an #ifdef nobody set.
+					name_absent_dirs(conf, root)
+					die("no target could be built")
 				if mirage:
 					# Named, and with the object as the witness. `@kind exe'
 					# on a file with no main() is refused here rather than
@@ -29814,6 +29949,14 @@ def git_dir(root):
 _TREE_NAME = {}
 
 
+# A release is unpacked into NAME-VERSION, and the version is no part of the
+# name: `vis-0.9/main.c' built a program called `vis-0.9'. Only where the
+# version has a dot in it. `exercise-3' may well be the third exercise.
+RE_RELEASE_DIR = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9_+.-]*?)[-_]v?\d+(?:\.\d+)+(?:[a-z~+][a-z0-9.~+]*)?"
+    r"(?:-(?:\d+|(?:rc|alpha|beta|pre)[.-]?\d*))?")
+
+
 def tree_name(root):
 	"""The project's name when fmake.toml does not say it: whose checkout
 	this is, rather than what its directory happens to be called.
@@ -29827,13 +29970,17 @@ def tree_name(root):
       the repository the remote `origin' names -- `.../qtty.git' is qtty,
         whatever the clone was called (mstflint-4.22 is `mstflint');
       for a linked worktree with no remote, the main checkout's directory;
-      the directory itself, as before -- also for a subdirectory of a
-        checkout, which is a project of its own when fmake is run there.
+      the directory itself, less the version of an unpacked release --
+        also for a subdirectory of a checkout, which is a project of its
+        own when fmake is run there.
     """
 	root = os.path.abspath(root)
 	if root in _TREE_NAME:
 		return _TREE_NAME[root]
 	answer = os.path.basename(root)
+	released = RE_RELEASE_DIR.fullmatch(answer)
+	if released:
+		answer = released.group(1)
 	if git_dir(root):
 		def ask(*argv):
 			try:
@@ -29925,6 +30072,18 @@ def submodule_owner(root, path):
 		rest = rest[len(hit) + 1:]
 
 
+def holds_files(directory):
+	"""Whether a directory has anything in it but hidden entries.
+
+    Hidden ones are left out because `.fmake/' is one: a build run inside
+    an unfetched submodule leaves that behind, and it is no source.
+    """
+	try:
+		return any(not n.startswith(".") for n in os.listdir(directory))
+	except OSError:
+		return False
+
+
 def submodules_to_fetch(root):
 	"""Submodules this tree declares that are not at the commit it names.
 
@@ -29974,6 +30133,17 @@ def submodules_to_fetch(root):
 		if not m:
 			continue
 		if m["flag"] == "-":
+			# Git has no checkout there, and the files may be there all
+			# the same: a copy of a working tree carries them and not
+			# the `.git' beside them. Git refuses to clone into such a
+			# directory, so asking it stopped the build over files that
+			# were present; both ejected builds have always fetched
+			# only into an empty one (section 691).
+			if holds_files(os.path.join(root, m["path"])):
+				info(f"* the submodule {m['path']} is files with no "
+				     f"checkout of their own: built as they are, and "
+				     f"not compared with the commit this tree names")
+				continue
 			out.append((m["path"], "not initialised"))
 		elif m["flag"] == "+":
 			out.append((m["path"], "at a different commit"))
