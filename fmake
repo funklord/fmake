@@ -3909,6 +3909,55 @@ def protocol_rules(root, conf, scans, hdrs, declared):
 	return rules
 
 
+def translation_rules(root, conf, declared):
+	"""lrelease rules for the translations a .qrc embeds and nobody built.
+
+    A Qt program embeds its translations with `<file>app_de.qm</file>' in
+    a .qrc, and its build writes app_de.qm from the app_de.ts beside it.
+    qt6ct and sqlitebrowser stopped on `rcc: Cannot find file' (section
+    703). The .qrc names the file and the .ts is its source, as x.ui is
+    ui_x.h's. The .qm goes beside the .ts, where rcc looks for it and
+    where qmake's lrelease writes it; `--clean' removes it by its record.
+
+    Not for a .qm git tracks, which is the tree's own, nor one a rule of
+    the tree's writes. Rules for every .qrc not excluded: rcc's plan,
+    which says which are used, comes after the generators have run.
+    """
+	have = {o for r in declared.values() for o in r.get("outputs", ())}
+	want = []
+	for qrc in find_ext(root, ".qrc"):
+		if exclude_by_pattern(conf, qrc):
+			continue
+		for rel in qrc_inputs(os.path.join(root, qrc), root):
+			ts = rel[:-len(".qm")] + ".ts"
+			if (rel.endswith(".qm") and rel not in have
+			        and os.path.isfile(os.path.join(root, ts))):
+				want.append((rel, ts))
+	if not want:
+		return {}
+	tracked = set()
+	if git_dir(root):
+		r = subprocess.run(["git", "-C", root, "ls-files", "--",
+		                    *sorted({q for q, _t in want})],
+		                   capture_output=True, text=True, errors="replace")
+		tracked = set(r.stdout.split()) if r.returncode == 0 else set()
+	want = [(q, t) for q, t in want if q not in tracked]
+	lrelease = next((p for p in (shutil.which("lrelease6"),
+	                             "/usr/lib/qt6/bin/lrelease",
+	                             shutil.which("lrelease"))
+	                 if p and os.access(p, os.X_OK)), None)
+	if want and not lrelease:
+		warn(f"{want[0][0]} is embedded in a .qrc and made from "
+		     f"{want[0][1]} by Qt's lrelease, which is not installed "
+		     f"(Debian's qt6-l10n-tools)")
+		return {}
+	return {f"translation {q}": {
+	            "inputs": [t], "outputs": [q],
+	            "command": f"{shlex.quote(lrelease)} -silent $in -qm $out",
+	            "description": f"{q} from {t}"}
+	        for q, t in dict.fromkeys(want)}
+
+
 def all_generate_rules(root, conf, srcs=None, scans=None):
 	"""Every generator rule, from fmake.toml and fmake.mk alike.
 
@@ -3933,7 +3982,7 @@ def all_generate_rules(root, conf, srcs=None, scans=None):
 	# What the sources' own includes ask for, worked out once by the build
 	# before anything was generated: the headers exist by the time an
 	# ejected build asks.
-	rules.update(getattr(conf, "protocol_rules", {}))
+	rules.update(getattr(conf, "inferred_rules", {}))
 	# A description is one line of a build file, and ninja reads the next
 	# one as a statement of its own. Measured: a description holding a
 	# newline and `build evil: phony' put that edge into build.ninja, and
@@ -18135,13 +18184,16 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		            or filename_excludes(rel, ann, cfg.os, cfg.arch))
 
 	_compiled = [r for r in srcs if r in scans and not _left_out(r)]
-	conf.protocol_rules = protocol_rules(
+	conf.inferred_rules = {}
+	_declared = all_generate_rules(root, conf, _compiled, scans)
+	conf.inferred_rules = protocol_rules(
 	    root, conf, {r: scans[r] for r in _compiled
 	                 + [h for h in hdrs if h in scans]},
-	    hdrs, all_generate_rules(root, conf, _compiled, scans))
+	    hdrs, _declared)
+	conf.inferred_rules.update(translation_rules(root, conf, _declared))
 	if not args.dry_run:
 		prune_generated(root, PROTOCOL_DIR,
-		                [o for r in conf.protocol_rules.values()
+		                [o for r in conf.inferred_rules.values()
 		                 for o in r["outputs"]])
 	generated = run_generators(root, conf, cache, args.dry_run,
 	                           None if _bootstrapping else build_tool,
@@ -22617,11 +22669,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			              (moc_exe, moc_jobs), (uic_exe, ui_jobs),
 			              (rcc_exe, qrc_jobs), (situc_exe, situ_jobs))
 			              if exe and jobs]
-			          # wayland-scanner, and the installed protocols it read.
-			          + sorted({w for r in conf.protocol_rules.values()
-			                    for w in (r["command"].split()[0],
+			          # The tools of the rules fmake worked out, wayland-scanner
+			          # and lrelease, and the installed protocols read.
+			          + sorted({w for r in conf.inferred_rules.values()
+			                    for w in (shlex.split(r["command"])[0],
 			                              *r["inputs"])
-			                    if w == "wayland-scanner"
+			                    if w == shlex.split(r["command"])[0]
 			                    or os.path.isabs(w)}))
 		elif args.eject == "ebuild":
 			eject_ebuild(wanted, closures, resolutions, root, conf, cfg,

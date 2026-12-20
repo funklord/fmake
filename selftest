@@ -4341,6 +4341,63 @@ def a_version_the_build_system_injects_is_named_with_its_value(t):
 
 
 @case
+def a_translation_a_resource_embeds_is_made_from_its_ts(t):
+	"""Section 703. qt6ct's and sqlitebrowser's translations.qrc embed
+	`app_de.qm', which their builds make with lrelease from the
+	`app_de.ts' beside it, and fmake stopped on `rcc: Cannot find file'.
+	The .qrc names the file and the .ts is its source, as x.ui is
+	ui_x.h's.
+
+	The program reads the translation back, so the .qm has to be in the
+	resource. The control is a .qm the tree tracks in git, which is its
+	own and is not written over."""
+	_need_qt()
+	lrelease = next((p for p in (shutil.which("lrelease6"),
+	                             "/usr/lib/qt6/bin/lrelease",
+	                             shutil.which("lrelease"))
+	                 if p and os.access(p, os.X_OK)), None)
+	if not lrelease:
+		raise Skip("lrelease not installed")
+	t.write("i18n/app_de.ts", '<?xml version="1.0" encoding="utf-8"?>\n'
+	        '<!DOCTYPE TS>\n<TS version="2.1" language="de">\n<context>\n'
+	        "<name>main</name>\n<message>\n<source>Hello</source>\n"
+	        "<translation>Hallo</translation>\n</message>\n</context>\n"
+	        "</TS>\n")
+	t.write("i18n/i18n.qrc", '<RCC>\n<qresource prefix="/i18n">\n'
+	        "<file>app_de.qm</file>\n</qresource>\n</RCC>\n")
+	t.write("main.cpp", """
+#include <QCoreApplication>
+#include <QTranslator>
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    QTranslator tr;
+    if (!tr.load(":/i18n/app_de.qm")) return 2;
+    return tr.translate("main", "Hello") == "Hallo" ? 0 : 1;
+}
+""")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"build failed: {out}")
+	got = t.run(os.path.basename(t.dir))
+	check(got.returncode == 0,
+	      f"the translation is not in the resource (exit {got.returncode})")
+	ej = t.fmake("--eject", "make")
+	check("-qm i18n/app_de.qm" in ej.stdout,
+	      f"the ejected Makefile does not make the .qm: {ej.stdout[-1200:]}")
+
+	if not shutil.which("git"):
+		return
+	with open(os.path.join(t.dir, "i18n/app_de.qm"), "wb") as fh:
+		fh.write(b"tracked")
+	subprocess.run(["git", "init", "-q", t.dir], capture_output=True)
+	subprocess.run(["git", "-C", t.dir, "add", "i18n/app_de.qm"],
+	               capture_output=True)
+	r = t.fmake("-n")
+	check("-qm" not in r.stdout,
+	      f"a .qm git tracks would be written over: {r.stdout}")
+
+
+@case
 def data_a_header_defines_in_every_file_names_fcommon(t):
 	"""Section 702. ninvaders' header says `int level;' and more, with no
 	extern, so every file including it defines them. Compilers merged

@@ -752,6 +752,7 @@ that had been green about nothing for five commits ·
 [700. A tree's header named like a system one](#700-a-trees-header-named-like-a-system-one)
 [701. Two false reports, from nsnake](#701-two-false-reports-from-nsnake)
 [702. Data a header defines in every file](#702-data-a-header-defines-in-every-file)
+[703. Translations a resource embeds](#703-translations-a-resource-embeds)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52004,3 +52005,29 @@ With it, a build file line that passes two of the missing macros is shown
 once and not once for each (greed).
 
 Case `data_a_header_defines_in_every_file_names_fcommon`.
+
+## 703. Translations a resource embeds
+
+From a third batch of programs out of Debian's archive, Qt 6 and SDL ones
+whose libraries are on this machine. qt6ct and sqlitebrowser both stopped at
+rcc, `Cannot find file 'qt6ct_ru.qm'`. A Qt program embeds its translations
+in a `.qrc` as `.qm` files, and its build makes each with lrelease from the
+`.ts` beside it. The `.qrc` names the file and the `.ts` is its source, as
+`x.ui` is `ui_x.h`'s, so the rule is inferred (`translation_rules`) and put
+with section 695's.
+
+**The `.qm` is written beside its `.ts`**, which is where rcc looks for it
+and where qmake's lrelease puts it. It is a rule's output like any other, so
+`--clean` removes it by its record, and both ejected builds make it. A `.qm`
+that git tracks is the tree's own and gets no rule, nor does one a rule of
+the tree's writes. Rules are made for every `.qrc` that is not excluded:
+which ones rcc compiles is decided after the generators have run, and a
+translation nothing opens costs one lrelease.
+
+lrelease is found as `lrelease6`, Qt 6's own directory, or `lrelease`, and
+named in a package's Build-Depends as section 695's scanner is. qt6ct's 33
+translations are made and its resource compiles. It goes on to stop on Qt's
+private headers, `<qpa/qplatformtheme.h>`, which live under a directory named
+for the Qt version and which fmake does not look in.
+
+Case `a_translation_a_resource_embeds_is_made_from_its_ts`.

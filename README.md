@@ -307,7 +307,7 @@ is not in the sources.
 | Which files are another platform's | **Almost always** — `_win32`, `_android`, `_aarch64` suffixes | `@os`, `@arch` |
 | Directories holding no source | **Always** — asked of git, not guessed from the name | `[project] exclude` where git is not told |
 | What an exclude removes | **Both** — the sources under it and the include directories inferred from it | `[project] include-dirs` names one back |
-| Qt: what to moc, uic, rcc | **Always** — `Q_OBJECT` in the text, `.ui` and `.qrc` by extension | `[toolchain] moc` to name a different one |
+| Qt: what to moc, uic, rcc, lrelease | **Always** — `Q_OBJECT` in the text, `.ui` and `.qrc` by extension, a `.qm` a `.qrc` embeds from the `.ts` beside it | `[toolchain] moc` to name a different one |
 | Rust: what a crate contains | **Always** — the root plus what `mod` draws in | `[target.*] name` where the directory name is wrong |
 | Wayland: protocol headers and their code | **Almost always** — `NAME-client-protocol.h` names `NAME.xml`, in the tree or installed, and wayland-scanner writes it | `[generate.*]` where the header has another name |
 | situ: which schemas to compile | **Always** — a source includes the header a schema would write | `[situ] flags` for the rung |
