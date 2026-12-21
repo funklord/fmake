@@ -763,6 +763,7 @@ that had been green about nothing for five commits ·
 [711. Newer C++ than the compiler's default](#711-newer-c-than-the-compilers-default)
 [712. Doxygen's own commands](#712-doxygens-own-commands)
 [713. LXQt and KDE programs](#713-lxqt-and-kde-programs)
+[714. Two forms of one name](#714-two-forms-of-one-name)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52272,12 +52273,38 @@ install a package for it. Section 679's search for what writes a missing
 header knows the call now: by default it writes `<target>_export.h`, and
 `EXPORT_FILE_NAME` names any other.
 
-**Not done: juffed is refused whole.** Two of its plugins each have a
-`ManageDlg.ui`, and fmake writes uic's output into one flat directory, so
-`#include "ui_ManageDlg.h"` cannot be told apart and the tree stops.
-CMake's AUTOUIC writes a directory per target. fmake would need an output
-directory for each `.ui`'s directory, and `-iquote` for that directory on
-every unit that reaches the header naming it. Recorded rather than built:
-one tree of the forty Qt programs tried has the shape.
+**juffed was refused whole**, over two plugins' `ManageDlg.ui`. Section 714
+builds it that far.
 
 Case `cmakes_export_header_is_the_trees_own`.
+
+## 714. Two forms of one name
+
+juffed's `favorites` and `fm` plugins each have a `ManageDlg.ui` and a
+`ManageDlg.h` that includes `"ui_ManageDlg.h"`. uic's output was one flat
+directory, so the include could not be told apart and the tree was refused,
+with advice to rename a file. CMake's AUTOUIC writes a directory per target.
+
+**Where each is claimed where it lies, each gets a directory of its own**,
+`.fmake/ui/plugins/fm/`: every file that asks has a `.ui` beside it, and
+every `.ui` has a file beside it that asks. Nothing is guessed then. A
+third `.ui` that nothing beside it asks for, or an includer with none
+beside it, leaves a real choice and is refused as before; both of those had
+cases and keep them.
+
+A unit is given `-iquote` for the directory belonging to whichever file
+includes the form, itself or a header it reaches (`beside_ui_flags`), so
+moc's output, which only includes the header, gets it too. A unit that
+reaches both is refused and told which headers led there, since one compile
+can have only one `ui_ManageDlg.h`. Both ejected builds carry the flags and
+the directories, with no change of their own.
+
+**An empty `.qrc` declares nothing.** The next thing to stop juffed was
+`todolist.qrc`, shipped at zero bytes and named by no source: `no element
+found`. A malformed one is still refused.
+
+juffed then stops on what is its own: it is a Qt 5 program (section 709
+says so), its CMake writes a header, and two libraries are missing here.
+
+Cases `two_ui_files_of_one_name_each_serve_their_own_directory` and
+`an_empty_qrc_declares_nothing`.

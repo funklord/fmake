@@ -32064,6 +32064,76 @@ def uic_refuses_an_ambiguous_include(t):
 
 
 @case
+def two_ui_files_of_one_name_each_serve_their_own_directory(t):
+	"""Section 714. juffed's favorites and fm plugins each have a
+	ManageDlg.ui and a ManageDlg.h including "ui_ManageDlg.h", and the
+	tree was refused, as uic's output was one flat directory. Where every
+	file that asks has a .ui beside it, and every .ui has one that asks,
+	nothing is guessed. Each program checks its own label's text, so a
+	header taken from the other directory does not even compile.
+
+	Controls: a unit reaching both is refused, and so is a third .ui no
+	file beside it asks for, which makes the choice a guess again."""
+	_need_qt()
+	for d in ("one", "two"):
+		t.write(f"{d}/dlg.ui", '<ui version="4.0"><class>Dlg</class>'
+		        '<widget class="QWidget" name="Dlg"><widget class="QLabel" '
+		        f'name="{d}_label"><property name="text"><string>{d}'
+		        "</string></property></widget></widget></ui>\n")
+		t.write(f"{d}/{d}_dlg.h", "#pragma once\n#include <QWidget>\n"
+		        f'#include "ui_dlg.h"\nclass {d}_dlg : public QWidget {{\n'
+		        f"\tQ_OBJECT\npublic:\n\t{d}_dlg();\n\tint bad() const;\n"
+		        "\tUi::Dlg ui;\n};\n")
+		t.write(f"{d}/{d}_dlg.cpp", f'#include "{d}_dlg.h"\n'
+		        f"{d}_dlg::{d}_dlg() {{ ui.setupUi(this); }}\n"
+		        f"int {d}_dlg::bad() const {{ return "
+		        f'ui.{d}_label->text() != "{d}"; }}\n')
+		t.write(f"{d}/{d}_app.cpp", "#include <QApplication>\n"
+		        f'#include "{d}_dlg.h"\nint main(int c, char **v)'
+		        f"{{ QApplication a(c, v); {d}_dlg d; return d.bad(); }}\n")
+
+	def both_run(how):
+		for d in ("one", "two"):
+			check(t.run(f"{d}_app", OFFSCREEN).returncode == 0,
+			      f"{how}: {d}_app does not have its own form")
+	r = t.fmake()
+	check(r.returncode == 0, f"build failed: {r.stdout}{r.stderr}")
+	both_run("built")
+	ej = t.fmake("--eject", "make")
+	t.write("Makefile", ej.stdout)
+	shutil.rmtree(os.path.join(t.dir, ".fmake"))
+	for d in ("one", "two"):
+		os.unlink(os.path.join(t.dir, f"{d}_app"))
+	m = subprocess.run(["make", "-C", t.dir, "-j4"], capture_output=True,
+	                   text=True)
+	check(m.returncode == 0, f"the ejected build failed: {m.stderr[-800:]}")
+	both_run("ejected")
+
+	t.write("both.cpp", '#include "one/one_dlg.h"\n#include "two/two_dlg.h"\n'
+	        "int main() { return 0; }\n")
+	r = t.fmake()
+	check(r.returncode != 0 and "reaches two different ui_dlg.h" in r.stderr,
+	      f"a unit reaching both was given one of them: {r.stderr}")
+	os.unlink(os.path.join(t.dir, "both.cpp"))
+	t.write("dlg.ui", THING_UI)
+	r = t.fmake()
+	check(r.returncode != 0 and "would both produce it" in r.stderr,
+	      f"a .ui nothing beside it asks for was passed over: {r.stderr}")
+
+
+@case
+def an_empty_qrc_declares_nothing(t):
+	"""Section 714. juffed ships a plugin's .qrc at zero bytes, and it
+	stopped the tree as unreadable. That a malformed one is refused has a
+	case of its own."""
+	t.write("plugins/none.qrc", "")
+	t.write("main.c", "int main(void){ return 0; }\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"an empty .qrc stopped the tree: {r.stdout}{r.stderr}")
+
+
+@case
 def uic_reruns_only_when_the_input_changes(t):
 	"""Content-keyed like everything else, not mtime."""
 	_need_qt()

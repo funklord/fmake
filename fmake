@@ -4944,7 +4944,7 @@ def uic_plan(files, hdrs, scans, root, skip=None):
 	# identical refusal about schemas.
 	theirs = tuple(s + os.sep for s in declared_submodules(root))
 	have = {os.path.basename(h) for h in hdrs}
-	wanted, theirs_only = {}, {}
+	wanted, theirs_only, askers = {}, {}, {}
 	for rel in sorted(files):
 		mine = not their_own_program(rel, theirs, scans)
 		for _kind, name, line in scans.get(rel, {}).get("incs", ()):
@@ -4953,6 +4953,7 @@ def uic_plan(files, hdrs, scans, root, skip=None):
 			if m and base not in have:
 				if mine:
 					wanted.setdefault(m.group(1), (rel, line))
+					askers.setdefault(m.group(1), set()).add(rel)
 				else:
 					theirs_only.setdefault(m.group(1), rel)
 	for stem, rel in sorted(theirs_only.items()):
@@ -5012,6 +5013,17 @@ def uic_plan(files, hdrs, scans, root, skip=None):
 			# here would.
 			continue
 		if len(found) > 1:
+			# Unless each is claimed where it lies: every file that asks
+			# has one beside it, and every one has a file beside it that
+			# asks. juffed's plugins are that, two directories each with
+			# a ManageDlg.ui and the class that uses it (section 714).
+			# Anything less is a guess, and refused below.
+			at = {os.path.dirname(f): f for f in found}
+			if {os.path.dirname(a) for a in askers[stem]} == set(at):
+				jobs += [{"src": f, "inline": True, "beside": d,
+				          "out": os.path.join(UI_DIR, d, f"ui_{stem}.h")}
+				         for d, f in sorted(at.items())]
+				continue
 			die(f'{rel}:{line}: #include "ui_{stem}.h" is ambiguous -- '
 			    f'{" and ".join(found)} would both produce it. An unqualified '
 			    f'include cannot say which, so rename one.')
@@ -5028,6 +5040,11 @@ def qrc_declares(path):
     quoting wrong here would silently mean a resource nothing appears to use.
     """
 	try:
+		# An empty file declares nothing, and is no malformed one: juffed
+		# ships a plugin's .qrc at zero bytes, and it stopped the whole
+		# tree over a resource no source names (section 714).
+		if not os.path.getsize(path):
+			return set()
 		tree = ET.parse(path)
 	except (ET.ParseError, OSError) as exc:
 		die(f"{path}: cannot read as a Qt resource file: {exc}")
@@ -20673,6 +20690,41 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		      + ", ".join(f.replace(root + os.sep, "") for f in out))
 		return out
 
+	# {(directory, ui_X.h): the directory uic wrote that one into}, for the
+	# designs that share a name (section 714).
+	ui_beside = {(j["beside"], os.path.basename(j["out"])):
+	             os.path.dirname(j["out"]) for j in ui_jobs if "beside" in j}
+
+	def beside_ui_flags(u):
+		"""-iquote for the form headers this unit reaches, by who asks.
+
+        Two ui_ManageDlg.h cannot share one directory on the path, so each
+        has its own and a unit is given the one belonging to the file that
+        includes it, itself or a header it reaches. A unit reaching both
+        cannot be served, as whichever came first would answer for both.
+        """
+		if not ui_beside:
+			return []
+		# The walk notes include directories as it goes; into a scratch
+		# set, as `widened_incdirs' does.
+		saved = proj.incdirs, proj.incdir_why
+		proj.incdirs, proj.incdir_why = set(), dict(saved[1])
+		try:
+			reach = {u.rel} | set(proj.reachable_headers([u.rel]))
+		finally:
+			proj.incdirs, proj.incdir_why = saved
+		got = {}
+		for rel in sorted(reach):
+			for _k, name, _l in scans.get(rel, {}).get("incs") or ():
+				base = os.path.basename(name)
+				at = ui_beside.get((os.path.dirname(rel), base))
+				if at and got.setdefault(base, (at, rel))[0] != at:
+					die(f"{u.rel} reaches two different {base}, through "
+					    f"{got[base][1]} and {rel}: one compile can only "
+					    f"have one, so rename one of the .ui files.")
+		return ["-iquote" + os.path.join(root, at)
+		        for at in sorted({a for a, _r in got.values()})]
+
 	def own_flags(u):
 		"""The compile flags a TU asked for, plus any fmake owes it.
 
@@ -20726,6 +20778,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		        + dir_flags_for(u.rel, dir_confs)
 		        + unit_cflags(u, pkg, hdr_store, pkg_sig)
 		        + moc_own.get(u.rel, [])
+		        + beside_ui_flags(u)
 		        + widened_incdirs(u))
 
 	for rel in sorted(units):
