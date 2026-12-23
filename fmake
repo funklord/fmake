@@ -1119,8 +1119,9 @@ RE_PLATFORM_MACRO = re.compile(
     r"|__s390x__|__sparc__)\b")
 
 
-def include_guards(code):
-	"""{line: condition text} for every #include under a #if of some kind.
+def include_guards(code, want=None):
+	"""{line: condition text} for every #include under a #if of some kind,
+    or every line `want' matches.
 
     The scan cannot evaluate a conditional and does not try; what it can
     do is remember which conditions an include sat under, so that a
@@ -1143,7 +1144,7 @@ def include_guards(code):
 			elif word == "endif" and stack:
 				stack.pop()
 			continue
-		if stack and RE_INCLUDE.match(line):
+		if stack and (want or RE_INCLUDE).match(line):
 			out[str(lineno)] = " && ".join(stack)
 	return out
 
@@ -1296,6 +1297,26 @@ RE_DATA_DEF = re.compile(
     r'[^\W\d]\w*(?:[ \t]*[\*&][ \t]*|[ \t]+)'
     r'(?:([^\W\d]\w*)[ \t]*::[ \t]*)?'
     r'([^\W\d]\w*)[ \t]*(?:\[[^\]]*\])*[ \t]*[=;]', re.M)
+
+# Two shapes the pattern above stops short of, both everyday C:
+#
+#     const char *const colour_names[] = {       a const after the star
+#     LIB_EXPORT lib_malloc_t lib_malloc = malloc;   an export macro
+#
+# A file whose only definition is one of them was never proposed, and the
+# link failed saying nothing in this tree appears to define it. libcbor's
+# src/allocators.c is the second shape, and three of its examples did not
+# link. An initialiser is required, which keeps `EXTERN int x;' in a
+# header, a declaration, from reading as a definition.
+RE_DATA_DEF_INIT = re.compile(
+    r'^(?:(?:[A-Z][A-Z0-9_]+(?:\([^()\n]*\))?'
+    r'|__attribute__[ \t]*\(\([^;{}\n]*?\)\))[ \t]+)?'
+    r'(?!(?:using|typedef|return|else|goto|case|extern)\b)'
+    r'(?:(?:static|const|volatile)[ \t]+)*'
+    r'(?:(?:struct|union|enum|unsigned|signed|long|short)[ \t]+)*'
+    r'[^\W\d]\w*(?:[ \t]+(?:const|volatile)\b)?'
+    r'(?:(?:[ \t]*\*(?:[ \t]*(?:const|volatile)\b)?)+[ \t]*|[ \t]+)'
+    r'([^\W\d]\w*)[ \t]*(?:\[[^\]]*\])*[ \t]*=(?!=)', re.M)
 
 # A declaration naming more than one thing. `int width = 640, height = 480'
 # is one statement and two symbols, and the pattern above stops at the
@@ -1551,6 +1572,21 @@ DECL_WORDS = {"if", "for", "while", "switch", "catch", "return", "sizeof",
 # earns that.
 RE_QOBJECT = re.compile(
     r'\bQ_(?:OBJECT|GADGET|GADGET_EXPORT|NAMESPACE|NAMESPACE_EXPORT)\b')
+RE_STRING_LITERAL = re.compile(
+    r'R"([^()\\\s]*)\([\s\S]*?\)\1"|"(?:[^"\\\n]|\\[\s\S])*"')
+
+
+def names_qobject(code):
+	"""Whether code outside its string literals carries a moc macro.
+
+    A program that reads C++ has the word in its tables: uncrustify's
+    keywords.cpp was said to declare a Q_OBJECT class, and in a header the
+    same line is a moc run, refused where Qt is not installed. The strings
+    are only taken out where the word is there at all.
+    """
+	return bool(RE_QOBJECT.search(code)
+	            and RE_QOBJECT.search(RE_STRING_LITERAL.sub('""', code)))
+
 
 # Qt resource paths, as they are written in code: ":/icons/open.png", or
 # "qrc:/..." when a URL is wanted. Matched against the comment-stripped text,
@@ -1897,6 +1933,7 @@ def scan_source(path):
 			if owner:
 				defs.add(owner)
 				owners.add(owner)
+		defs |= set(RE_DATA_DEF_INIT.findall(code))
 		defs |= set(RE_FUNC_PTR_DEF.findall(code))
 		defs |= set(RE_MACRO_FUNC_DEF.findall(code))
 		defs |= set(RE_FUNC_PTR_OBJ.findall(code))
@@ -1966,7 +2003,7 @@ def scan_source(path):
 	    "mods":     mods,
 		# Against the stripped text, for the same reason main() is: the word
 		# in a comment or a string is not a declaration.
-	    "qobject":  bool(RE_QOBJECT.search(code)),
+	    "qobject":  names_qobject(code),
 	    "modiface": sorted(set(RE_MODULE_IFACE.findall(code))),
 	    "modimp":   _module_imports(code),
 	    "modhdr":   sorted(set(RE_MODULE_HEADER_UNIT.findall(code))),
@@ -6837,8 +6874,9 @@ def parse_directives(comments, where=""):
 			for offset, raw in enumerate(body.split("\n")):
 				line = _uncomment(re.sub(r"^\s*(?://+|/\*+)", "", raw))
 				m = RE_DIRECTIVE.match(line.strip())
-				if m and DIRECTIVE_ALIAS.get(m.group(1),
-				                             m.group(1)) in DIRECTIVES:
+				if (m and not m.group(2).startswith(":")
+				        and DIRECTIVE_ALIAS.get(m.group(1),
+				                                m.group(1)) in DIRECTIVES):
 					misplaced.append([lineno + offset, m.group(1)])
 			continue
 		clean = [_uncomment(l) for l in body.split("\n")]
@@ -6849,7 +6887,11 @@ def parse_directives(comments, where=""):
 			name, rest = m.group(1), m.group(2).strip()
 			name = DIRECTIVE_ALIAS.get(name, name)
 			if name not in DIRECTIVES:
-				meant = near_directive(name)
+				# `@lib: libmtd descriptor' is kernel-doc for an argument
+				# called lib, by the colon as below: mtd-utils was asked
+				# eight times whether it meant @libs.
+				meant = (None if rest.startswith(":")
+				         else near_directive(name))
 				if meant:
 					typos.append([lineno + offset, name, meant])
 				continue          # @brief, @param and friends
@@ -7070,13 +7112,14 @@ def host_arch():
 # `_posix` and `_unix` are families rather than platforms -- fmake's own
 # README uses `util_posix.c` as an example of a file it copes with -- and a
 # family needs a rule about membership that nothing here has.
+#
+# `windows_gnu' has the toolchain after it, as BLAKE3 names its assembly:
+# blake3_avx2_x86-64_windows_gnu.S beside ..._unix.S.
 PLATFORM_SUFFIXES = {
     "linux": ("os", "linux"),
     "darwin": ("os", "darwin"), "macos": ("os", "darwin"),
     "windows": ("os", "windows"), "win32": ("os", "windows"),
     "win64": ("os", "windows"),
-    # With the toolchain after it, as BLAKE3 names its assembly:
-    # blake3_avx2_x86-64_windows_gnu.S beside ..._unix.S.
     "windows_gnu": ("os", "windows"), "windows_msvc": ("os", "windows"),
     "freebsd": ("os", "freebsd"), "openbsd": ("os", "openbsd"),
     "netbsd": ("os", "netbsd"), "solaris": ("os", "solaris"),
@@ -7137,16 +7180,19 @@ def canon_platform(kind, name):
 def filename_platform(rel):
 	"""(kind, value, word) the file's name claims, or None."""
 	stem = os.path.splitext(os.path.basename(rel))[0].lower()
+	# An os after a hyphen as well: ninja's subprocess-win32.cc, tmux's
+	# osdep-openbsd.c. Not an arch: binutils' aarch64-dis.c and
+	# elfnn-aarch64.c are about that arch and are built on any.
+	seps = {w: ("_", "-") if k == "os" else ("_",)
+	        for w, (k, _v) in PLATFORM_SUFFIXES.items()}
 	for word in _PLATFORM_ORDER:
-		# A hyphen as well: ninja's subprocess-win32.cc, tmux's
-		# osdep-darwin.c.
-		if stem.endswith(("_" + word, "-" + word)):
+		if stem.endswith(tuple(s + word for s in seps[word])):
 			kind, value = PLATFORM_SUFFIXES[word]
 			return kind, value, word
 	for word in _PLATFORM_ORDER:
 		if word in PLATFORM_PREFIX_UNSAFE:
 			continue
-		if stem.startswith((word + "_", word + "-")):
+		if stem.startswith(tuple(word + s for s in seps[word])):
 			kind, value = PLATFORM_SUFFIXES[word]
 			return kind, value, word
 	return None
@@ -8453,9 +8499,12 @@ class Project:
 		# Measured across the sibling trees: six own a header whose name
 		# the system also has at the top of a search directory, and every
 		# include of one is a quote include.
-		if kind == "<" and self.owns and self.owns(inc_name):
+		if (kind == "<" and self.owns and self.owns(inc_name)
+		        and not self._kernel_copy(inc_name)):
 			return None
 		matches = self.hdr_by_name.get(os.path.basename(inc_name), [])
+		if kind == "<":
+			matches = [m for m in matches if m != from_rel]
 		# An excluded candidate loses to one that is not. `hdrs' is
 		# deliberately not filtered by [project] exclude, so that an
 		# include reaching into an excluded subtree still resolves -- but
@@ -8571,6 +8620,23 @@ class Project:
 				self.guessed.setdefault(inc_name, matches[0])
 			return matches[0]
 		return None
+
+	def _kernel_copy(self, inc_name):
+		"""Whether the tree carries its own copy of this kernel header.
+
+        can-utils, ethtool, iproute2 and v4l-utils each keep linux/*.h
+        under a directory their build puts on the path, because the
+        distribution's may be older than the program or lack what the copy
+        adds: can-utils' include/linux/kernel.h defines u32, and against
+        /usr/include's its sources do not compile. The whole path has to
+        be there, so a file merely called kernel.h is not one.
+        """
+		if not inc_name.startswith("linux/"):
+			return False
+		return any(m.replace(os.sep, "/").endswith("/" + inc_name)
+		           and not (self.is_excluded and self.is_excluded(m))
+		           for m in self.hdr_by_name.get(
+		               os.path.basename(inc_name), []))
 
 	def reachable_headers(self, rels):
 		"""Tree headers reachable by include from these files."""
@@ -11509,6 +11575,17 @@ def _tree_directory_of(name, root, blame, cfg):
 	return None
 
 
+def _asking_header(err, name, root):
+	"""The tree's header whose #include of `name' found nothing, or None."""
+	for path, _line, kind, text in RE_DIAG_AT.findall(err or ""):
+		if kind == "error" and name in text:
+			rel = os.path.relpath(
+			    os.path.realpath(os.path.join(root, path)),
+			    os.path.realpath(root))
+			return None if rel.startswith("..") else rel
+	return None
+
+
 def _tree_build_writes(name, root, blame):
 	"""Where the tree's own build says it writes a missing header, or None.
 
@@ -11563,6 +11640,11 @@ def _tree_build_writes(name, root, blame):
 		(("meson.build",), 0,
 		 # One name or a list of them: foot's srgb.h is beside srgb.c.
 		 r"output\s*:\s*(?:\[[^\]]*)?['\"]" + word + r"['\"]"),
+		# A configure somebody wrote by hand has no template either:
+		# x264's is lines of `echo "#define ..." >> config.h'.
+		(("configure",), re.M,
+		 r"^(?![ \t]*#)[^\n]*?>[ \t]*[\"']?(?:[^\s\"']*/)?" + word
+		 + r"(?![\w.-])"),
 		# A checkout carries no `config.h.in': autoheader makes that too.
 		(("configure.ac", "configure.in"), re.M,
 		 # AX_PREFIX_CONFIG_H writes a second one: cppunit/config-auto.h.
@@ -12048,7 +12130,7 @@ RE_QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
 RE_SYSTEM_INCLUDE = re.compile(r"^[ \t]*#[ \t]*include[ \t]*<([^>]+)>")
 
 
-def _guarded_declaration(msg, hit, root, cfg):
+def _guarded_declaration(msg, hit, root, cfg, headers=()):
 	"""Where an undeclared function would have been declared, or None.
 
     (name, file, line, header, macros): a system header that declares
@@ -12059,6 +12141,11 @@ def _guarded_declaration(msg, hit, root, cfg):
     HAVE_UNISTD_H. Read through the quoted includes from the first few
     failing files, a bounded walk; only a positive guard (section 674)
     and a header on this machine that names the function count.
+
+    Or the tree's own header declares it so, and the header returned is
+    None: libtomcrypt keeps its internal functions under `#ifdef
+    LTC_SOURCE', which its makefiles pass. `headers' are the tree's, for a
+    quoted include that an -I answers.
     """
 	m = RE_UNDECLARED_CALL.search(msg)
 	if not m:
@@ -12066,6 +12153,8 @@ def _guarded_declaration(msg, hit, root, cfg):
 	name = next(g for g in m.groups() if g)
 	queue = [u.rel for u, _e in hit[:5]]
 	seen, header_text = set(), {}
+	own = re.compile(r"[ \t]*(?:#[ \t]*define[ \t]+|(?!return\b|#)[^\W\d]\w*"
+	                 r"[\w \t*]*[ \t*])" + re.escape(name) + r"[ \t]*\(")
 	while queue and len(seen) < 60:
 		rel = queue.pop(0)
 		if rel in seen:
@@ -12076,9 +12165,21 @@ def _guarded_declaration(msg, hit, root, cfg):
 				text = fh.read()
 		except OSError:
 			continue
+		if os.path.splitext(rel)[1] in HDR_EXTS:
+			for at, guard in include_guards(text, own).items():
+				# Not one the header defines, its include guard.
+				macros = [m for m in guard_macros(guard) if not re.search(
+				    r"(?m)^[ \t]*#[ \t]*define[ \t]+" + m + r"\b", text)]
+				if macros and not RE_PLATFORM_MACRO.search(guard):
+					return name, rel, int(at), None, macros
 		guards = include_guards(text)
 		for lineno, line in enumerate(text.split("\n"), 1):
 			sm = RE_SYSTEM_INCLUDE.match(line)
+			if sm:
+				# libtomcrypt includes its own headers with <>.
+				found = _headers_in_tree(sm.group(1), headers)
+				if len(found) == 1:
+					queue.append(found[0])
 			if not sm or str(lineno) not in guards:
 				continue
 			if RE_PLATFORM_MACRO.search(guards[str(lineno)]):
@@ -12109,6 +12210,10 @@ def _guarded_declaration(msg, hit, root, cfg):
 				    and os.path.isfile(os.path.join(root, cand))):
 					queue.append(cand)
 					break
+			else:
+				found = _headers_in_tree(inc, headers)
+				if len(found) == 1:
+					queue.append(found[0])
 	return None
 
 
@@ -12266,6 +12371,30 @@ def _wants_target_flags(err, u, cfg, incflags):
 	return None
 
 
+def _incbin_in_tree(msg, root):
+	"""(name, [its directories]) for a file `.incbin' did not find, or None.
+
+    A program that carries its data takes it in through the assembler:
+    Stockfish's network, with incbin.h. The name is looked for where the
+    compiler was started, which the tree's own make has made src/, and then
+    along -I. "file not found" beside a file that is there says neither.
+    """
+	m = re.search(r"file not found: (\S.*?)\s*$"
+	              r"|Could not find incbin file '([^']+)'", msg, re.M)
+	if not m:
+		return None
+	name = os.path.normpath(m.group(1) or m.group(2))
+	found, left = [], 20000
+	for at, dirs, files in os.walk(root):
+		dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+		if os.path.isfile(os.path.join(at, name)):
+			found.append(os.path.relpath(at, root))
+		left -= len(files) + 1
+		if left < 0:
+			break
+	return (name, found) if found else None
+
+
 RE_DIAG_AT = re.compile(r"^(\S.*?):(\d+):(?:\d+:)? (?:fatal )?"
                         r"(error|note): (.*)$", re.M)
 RE_IF_NAME = re.compile(r"[ \t]*#[ \t]*(?:(ifdef|ifndef)[ \t]+(\w+)"
@@ -12319,7 +12448,12 @@ def _stubbed_by_header(u, err, root):
 	errors, where = 0, set()
 	for path, line, kind, text in RE_DIAG_AT.findall(err):
 		if kind == "error":
-			if not text.startswith("redefinition of "):
+			# Conflicting, where the stand-in's arguments differ from
+			# the real one's: squashfs-tools' get_xattr. A clash with
+			# a mere declaration has no `previous definition' note and
+			# fails the count below.
+			if not text.startswith(("redefinition of ",
+			                        "conflicting types for ")):
 				return None
 			errors += 1
 		elif ("previously defined here" in text
@@ -13054,8 +13188,19 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			# But first the macro that was tried and does declare it.
 			_gnu = _declared_with_gnu_source(msg, first_unit, cfg, incflags)
 			_decl = (None if _gnu else
-			         _guarded_declaration(msg, hit, root, cfg))
-			if _decl:
+			         _guarded_declaration(msg, hit, root, cfg,
+			                              tree_headers))
+			if _decl and _decl[3] is None:
+				_name, _where, _line, _hdr, _macros = _decl
+				note(f"{_name} is declared in {_where}:{_line} only with "
+				     f"{' or '.join(_macros[:3])} defined")
+				_passed = _build_file_define(_macros[0], root,
+				                             first_unit.rel)
+				if _passed:
+					note(f"   {_passed[0]}: {_passed[1]}")
+				note(f"[project] defines = [\"{_macros[0]}\"] in "
+				     f"{CONF_FILE} defines it for the whole tree")
+			elif _decl:
 				_name, _where, _line, _hdr, _macros = _decl
 				note(f"{_name} is declared in <{_hdr}>, which "
 				     f"{_where}:{_line} includes only with "
@@ -13112,6 +13257,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				     f"machine has Qt 5 too, and [toolchain] moc = "
 				     f"'{_qt5[1]}' in {CONF_FILE} builds against it")
 
+			_blob = _incbin_in_tree(msg, root)
+			if _blob:
+				_bname, _bdirs = _blob
+				note(f"the assembler looks for {_bname} from the tree's "
+				     f"root and along the include path, and it is in "
+				     f"{', '.join(_bdirs[:3])}/: [project] include-dirs = "
+				     f"[{_bdirs[0]!r}] in {CONF_FILE} finds it")
+
 			miss = _missing_header(msg)
 			if miss:
 				# The third remedy, and the only exact one when it applies:
@@ -13125,7 +13278,27 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				if (len(found) == 1 and other_system_dir(found[0], cfg.os)
 				        and _tree_build_writes(miss, root, first_unit.rel)):
 					found = []
+				# Not the header the include stands in: adapters/ae.h
+				# asking for <ae.h> is not what answers it.
+				_asker = re.search(r"^([^\n:]+):\d+(?::\d+)?: fatal error:",
+				                   hit[0][1] if hit else "", re.M)
+				if _asker:
+					found = [h for h in found if os.path.normpath(
+					    os.path.join(root, h)) != os.path.normpath(
+					    os.path.join(root, _asker.group(1)))]
 				note(f"{miss} is on no include path here")
+				# The tree's own build writes it, whatever else here has
+				# the name: mxml and libconfuse keep a config.h for each
+				# Windows compiler, and the reader on Linux was offered
+				# those and not told of config.h.in.
+				_made = _tree_build_writes(miss, root, blame) if found \
+				    else None
+				if _made:
+					note(f"{_made[0]} {_made[1]}: {os.path.basename(miss)} "
+					     f"is made by this tree's own build -- run that "
+					     f"step first, or a [generate] rule in {CONF_FILE} "
+					     f"makes it here; a copy named below may be another "
+					     f"platform's")
 				if len(found) > 1:
 					# More than one answer is why nothing resolved it.
 					# Saying which are candidates is the honest form of
@@ -13290,8 +13463,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 						else:
 							# Section 679: the tree's own build names it as
 							# something it writes.
+							# And beside the header that asked: speex_types.h
+							# includes speex_config_types.h, whose template
+							# is there and not by the source.
+							_by = _asking_header(first_err, miss, root)
 							_writes = (None if _outside else
-							           _tree_build_writes(miss, root, blame))
+							           _tree_build_writes(miss, root, blame)
+							           or (_tree_build_writes(miss, root, _by)
+							               if _by else None))
 							if _writes:
 								_wp, _ww = _writes
 								note(f"{_wp} {_ww}: {os.path.basename(miss)} "
@@ -18010,7 +18189,9 @@ def default_name(rel, root):
 	# suite broke on it, no tree here has a `lib.c' at all, and a
 	# naming improvement nobody has asked for does not buy that.
 	stem = os.path.splitext(os.path.basename(rel))[0]
-	if stem != "main" and os.path.basename(rel) not in CRATE_ROOTS:
+	# `Main.cpp' as much as `main.cpp': MiniSat's core/Main.cc, and
+	# /usr/bin/Main names nothing.
+	if stem.lower() != "main" and os.path.basename(rel) not in CRATE_ROOTS:
 		return stem
 	d = os.path.dirname(rel)
 	while d:
@@ -18064,7 +18245,7 @@ def project_qualified_name(rel, project):
 	# name', and Cargo installs the crate's program under exactly that
 	# name, so it is the author's choice rather than a role.
 	if os.path.basename(rel) in CRATE_ROOTS \
-	        or (stem != "main" and stem != base):
+	        or (stem.lower() != "main" and stem != base):
 		return None
 	if not base or not project or base == project \
 	        or base.startswith((project + "-", project + "_")):
@@ -18088,6 +18269,15 @@ def module_qualified_name(rel, stem):
 		if base.lower() not in GENERIC_SRC_DIRS | TEST_DIRS:
 			return f"{base}_{stem}"
 	return None
+
+
+def path_qualified_names(rels):
+	"""A name for each path, from every directory below the shared ones."""
+	paths = [os.path.splitext(r)[0].replace(os.sep, "/").split("/")
+	         for r in rels]
+	shared = len(os.path.commonprefix([p[:-1] for p in paths]))
+	return ["_".join(p[shared:-1] + ([] if p[-1] == "main" else p[-1:]))
+	        or None for p in paths]
 
 
 def name_after_directories(targets, conf):
@@ -18135,6 +18325,11 @@ def name_after_directories(targets, conf):
 			for t in group:
 				d = directory_name(t.rel)
 				offered[d] = offered.get(d, 0) + 1
+	crowd = {}
+	for t in targets:
+		if t.rel and t.kind == "exe":
+			d = os.path.dirname(t.rel)
+			crowd[d] = crowd.get(d, 0) + 1
 	for old, group in sorted(inferred.items()):
 		# Programs only. A library's name is an interface -- `-lname',
 		# its `.pc', what a consumer links -- and a module's is what loads
@@ -18147,7 +18342,14 @@ def name_after_directories(targets, conf):
 			return not (None in alts or len(set(alts)) != len(alts)
 			            or any(a != old and a in taken for a in alts)
 			            or any(conf.target(a) for a in alts))
-		alts = [directory_name(t.rel) for t in group]
+		# A directory's name says which program this is only where it is
+		# the only one there. libconfuse's examples/env.c, one of twelve
+		# in examples/, was `examples', and then `libconfuse_examples'
+		# since a directory cannot be written over.
+		alts = [f"{directory_name(t.rel)}_{old}"
+		        if directory_name(t.rel) and old != directory_name(t.rel)
+		        and crowd[os.path.dirname(t.rel)] > 1
+		        else directory_name(t.rel) for t in group]
 		if any(offered.get(a, 0) > 1 for a in alts):
 			alts = [None]
 		if not usable(alts):
@@ -18165,6 +18367,11 @@ def name_after_directories(targets, conf):
 			alts = [f"{directory_name(t.rel)}_{old}"
 			        if directory_name(t.rel) else None for t in group]
 		if not usable(alts):
+			# And all of the path that is not the same for each: flac's
+			# examples/ has c/decode/file/main.c, c/encode/file/main.c
+			# and the two again under cpp/, four programs called `file'.
+			alts = path_qualified_names([t.rel for t in group])
+		if not usable(alts):
 			continue                    # the refusal says what to do
 		for t, alt in zip(group, alts):
 			t.name = alt
@@ -18179,7 +18386,7 @@ def name_after_directories(targets, conf):
 		             f"{CONF_FILE} and this goes away; if not, write the "
 		             f"right ones:")
 		for t in group:
-			lines.append(f"    [target.{t.name}]\n    root = {t.rel!r}")
+			lines.append(f"    {tgt_section(t.name)}\n    root = {t.rel!r}")
 		warn("\n".join(lines))
 
 
@@ -21073,6 +21280,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		t.rel = body[0]
 		t.kind = t.conf.get("kind", "static")
 		t.name = t.conf.get("name", name)
+		# A checkout called libuv is the library uv: liblibuv.a is a name
+		# nobody links. The file's name only, and only where nothing in
+		# fmake.toml has spoken, since -l and the .pc rest on it.
+		if (not t.conf and not conf.project.get("name")
+		        and re.match(r"lib\w", name)):
+			t.stem = name[3:]
 		targets.append(t)
 		vinfo(f"{'only tests define' if library_only else 'no main() anywhere;'}"
 		      f" building the tree as {t.filename}")
@@ -21180,7 +21393,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		warn(f"{t.rel} would be built as {was}, which is a directory; "
 		     f"calling it {t.filename} instead -- a guess. To keep that "
 		     f"name, or choose another, say so in {CONF_FILE}:\n"
-		     f"    [target.{t.name}]\n    root = {t.rel!r}")
+		     f"    {tgt_section(t.name)}\n    root = {t.rel!r}")
 
 	# A target is a name, which is what @target and [target.*] name are
 	# documented to take -- `-o' is how output moves elsewhere. Nothing
@@ -21323,13 +21536,29 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				wanted += [by_name[p] for p in phony[name]["inputs"]
 				           if p in by_name]
 				continue
-			if name in by_name:
+			# But not a test that is called `test' itself: with
+			# tests/test.c beside other tests, `fmake test' built that one
+			# and ran nothing.
+			if name in by_name and not (
+			        name in groups and by_name[name].test_group == name):
 				wanted.append(by_name[name])
 				named.append(by_name[name])
+				if (name == DEFAULT_TEST_GROUP and by_name[name].rel
+				        and by_name[name].test_group is None):
+					note(f"{name} is the program {by_name[name].rel} here, "
+					     f"so this builds it and runs nothing: `fmake "
+					     f"--run {by_name[name].rel}' runs it, and @test in "
+					     f"that file makes it a test")
 				continue
 			# Last, so a project that has its own `test` -- a phony rule in
 			# fmake.mk, or a program actually called that -- keeps it.
-			if name in groups:
+			#
+			# `test' is one whether or not anything is in it, for the
+			# message below about a tree with no tests. That was never
+			# reached: with none, `test' was no group, and `fmake test'
+			# was refused as a target nobody declared.
+			if name in groups or (name == DEFAULT_TEST_GROUP and not groups
+			                      and not args.run):
 				run_groups.append(name)
 				continue
 			# The names this loop actually accepts: a phony rule, a
@@ -21396,9 +21625,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					wanted.append(dep)
 
 		if run_groups and not held:
-			warn("no test programs here: nothing is in a test directory, "
-			     "named as a test, or marked @test")
-			return 0
+			warn("no test programs here: no file defining main() is in a "
+			     "test directory, named as a test, or marked @test")
+			if not wanted:
+				return 0
+			run_groups = []
 	elif held:
 		n = len(held)
 		# A program's name wins over a group's on the command line, so in a
@@ -21971,11 +22202,27 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	_angled = {n for sc in scans.values()
 	           for k, n, _l in sc.get("incs") or () if k == "<"}
 	_sysinc = cfg.sysincdirs
+	# The system's own headers include each other with angle brackets, so
+	# no file of the tree need write the name: vsftpd keeps a features.h
+	# at its root, every libc header asks for <features.h>, and `-I.' gave
+	# them vsftpd's. The first component is looked up in a listing, as
+	# most trees share no name with the system and would pay a stat for
+	# every header in every directory.
+	_systop = set()
+	for _sd in _sysinc:
+		try:
+			_systop.update(os.listdir(_sd))
+		except OSError:
+			pass
 	for _i, _d in enumerate(kept_incdirs):
 		_full = os.path.join(root, _d) if _d != "." else root
 		_mine = {os.path.relpath(h, _d) if _d != "." else h for h in hdrs
 		         if _d == "." or h.startswith(_d + "/")}
-		_shadow = {n for n in _mine if n in _angled
+		# Not linux/: a copy of a kernel header is there to be found
+		# in the system's place, `_kernel_copy'.
+		_shadow = {n for n in _mine
+		           if n.replace(os.sep, "/").split("/")[0] in _systop
+		           and not n.startswith("linux/")
 		           and any(os.path.isfile(os.path.join(sd, n))
 		                   for sd in _sysinc)}
 		if _shadow and not (_mine & _angled) - _shadow:
@@ -23345,6 +23592,23 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 						hit = set(u.strong) & libc_syms
 						if hit:
 							root_interposers[u.rel] = hit
+			# And what a file that is no program defines as well: a root
+			# brings a second main(), so it is never the one to link. A
+			# test that includes "../src/foo.c" to reach its statics
+			# defines all of foo.c, and every other test calling foo()
+			# was refused as ambiguous (tinycbor, whose whole `fmake
+			# test' stopped on it). Where only roots define a symbol
+			# nothing is withheld, and the advice above stands.
+			_unrooted = set()
+			for u in pool:
+				if u.rel not in other_roots:
+					_unrooted |= u.strong or set()
+			for u in pool:
+				if u.rel in other_roots and exports_main(u):
+					hit = set(u.strong) & _unrooted
+					if hit:
+						root_interposers[u.rel] = (
+						    root_interposers.get(u.rel, set()) | hit)
 
 		def schema_pool(t):
 			"""`pool` without what this program must not link: the schemas
@@ -24201,6 +24465,23 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		          + " and both programs can reach it.",
 		          "Naming each program's sources in " + CONF_FILE
 		          + " settles it too."]
+		# hdparm's own program is whole, and what stops the tree is a
+		# contrib/ one its Makefile does not build.
+		_caught = {n for n, *_ in intruders}
+		_whole = [t.name for t in wanted
+		          if t.name not in _caught and t.kind == "exe"]
+		if _whole:
+			_head, _rest = capped(sorted(_whole), 6)
+			lines.append("The rest build by name: fmake "
+			             + " ".join(_head)
+			             + (f" ... and {_rest} more (-v for all)"
+			                if _rest else ""))
+			lines.append("Or leave out what is not wanted: [project] "
+			             "exclude = ["
+			             + ", ".join(sorted({toml_string(t.rel)
+			                                 for t in wanted
+			                                 if t.name in _caught}))
+			             + "]")
 		die("\n".join(lines))
 
 	# Two .qrc files with the same stem, in one program. rcc namespaces the
@@ -24689,8 +24970,19 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		for u in closures[t].link:
 			linked_by.setdefault(u.rel, []).append(t.name)
 
+	# {library: [files]} for one whose members did not all compile. A
+	# program's closure leaves such a file out, having no symbols of it; a
+	# library is every file, so `ar' was run over an object that is not
+	# there and then blamed for it (popt).
+	unmade = {}
 	for t in wanted:
 		res = resolutions.get(t)
+		_lost = [] if t.kind == "exe" else sorted(
+		    {u.rel for u in closures[t].link if u.key in broken})
+		if _lost:
+			unmade[t.filename] = _lost
+			failed.append((t.filename, closures[t], res, False, set()))
+			continue
 		out, did, ok, no_crate, dup_syms = link_target(
 		    t, closures[t], cfg, outdir, args.dry_run,
 		    res["ldflags"] if res else [], cache, root, quiet=args.quiet)
@@ -24861,6 +25153,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# way, reported where `held' is.
 	ignored = sorted(set(srcs) - set(units)
 	                 - {t.rel for t in held}
+	                 # Nor is a helper of the tests this run left alone:
+	                 # what reaches it was not built. `fmake test' says so
+	                 # of one that no test reaches either.
+	                 - (test_material if any(t not in wanted for t in held)
+	                    else set())
 	                 - {t.rel for t in unasked}
 	                 - crate_members
 	                 - set(situ_outs)
@@ -25253,6 +25550,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# that was never needed is what the warm run calls "nothing reaches
 	# it". Where a target failed, the file may be why, and it stays broken.
 	if not failed:
+		_forgiven = [r for r in (k.partition("\0")[0]
+		                         for k in sorted(broken)) if r in tried_for]
 		for key in sorted(broken):
 			rel = key.partition("\0")[0]
 			if rel in tried_for:
@@ -25269,6 +25568,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				bad_guess[rel] = (" ".join(tried_for[rel]) + "|"
 				                  + json.dumps(_providers, sort_keys=True)
 				                  + "|" + guess_stamp(rel))
+				if len(_forgiven) > 3 and not VERBOSE:
+					continue
 				_names, _more = capped(tried_for[rel], 3)
 				warn(f"{rel} did not compile, and every target linked "
 				     f"without it: it was only tried because it looks "
@@ -25276,6 +25577,34 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				     + (f" and {_more} more" if _more else "")
 				     + f".\n    [project] exclude keeps it out of the "
 				       f"build if it is not meant to be part of this one")
+		# libzip without its config.h: thirty of its files failed, thirty
+		# of the message above, and none said that its examples had been
+		# linked with the libzip installed here. The build is still
+		# forgiven, since a bundled copy beside an installed library is
+		# ordinary, but whose code runs is for the reader to know.
+		if len(_forgiven) > 3 and not VERBOSE:
+			warn(f"{_forgiven[0]} and {len(_forgiven) - 1} more did not "
+			     f"compile, and every target linked without them: each was "
+			     f"only tried because it looks like it defines a symbol "
+			     f"some target needed (-v names them).\n    [project] "
+			     f"exclude keeps them out of the build if they are not "
+			     f"meant to be part of this one")
+		_instead = {}
+		for t in wanted:
+			for lib, syms in ((resolutions.get(t) or {}).get("why")
+			                  or {}).items():
+				for rel in _forgiven:
+					_instead.setdefault(lib, set()).update(
+					    s for s in set(syms) & set(tried_for[rel])
+					    if not s.startswith("_Z"))
+		for lib in sorted(k for k, v in _instead.items() if v):
+			_names, _more = capped(sorted(_instead[lib]), 3)
+			warn(f"-l{lib}, installed here, was linked for "
+			     f"{', '.join(_names)}"
+			     + (f" and {_more} more" if _more else "")
+			     + ", which this tree appears to define in what did not "
+			       "compile: the programs run that library's code and "
+			       "not this tree's")
 		# The same holds for a generated unit no target asked for here
 		# links. Every Q_OBJECT header in the tree is moc'd and its
 		# output compiled, whatever this invocation builds, and the
@@ -25341,6 +25670,21 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					     f"[\"{_macro}\"] switches {rel} on, and "
 					     f"[project] exclude leaves it out without a "
 					     f"word")
+					continue
+				# Or one a linked source includes, by that source's own
+				# depfile: can-utils' can-calc-bit-timing.c includes
+				# five versions of the kernel's algorithm as `.c' files
+				# that mean nothing by themselves. `included_sources'
+				# leaves a program's own includes alone, since the
+				# source is as often wanted as a unit too. Here nothing
+				# wanted it.
+				if os.path.realpath(os.path.join(root, rel)) in _opened:
+					broken.discard(key)
+					excused[key] = f"{excuse_stamp(key)}|"
+					warn(f"{rel} did not compile by itself, and every "
+					     f"target linked without it: it is part of a "
+					     f"source that includes it.\n    [project] "
+					     f"exclude leaves it out without a word")
 					continue
 				_hdrs = [h for h in proj.hdrs
 				         if proj.sibling_source(h) == rel]
@@ -25438,6 +25782,13 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			     else f"{name} did not archive"
 			     if _kind_of.get(name) == "static"
 			     else f"{name} did not link")
+			if name in unmade:
+				_mhead, _mrest = capped(unmade[name], 3)
+				note(f"{', '.join(_mhead)}"
+				     + (f" and {_mrest} more" if _mrest else "")
+				     + " did not compile, and a library holds every file "
+				       "it is made of")
+				continue
 			if cl.root.crate_exe:
 				# Nothing below applies. rustc compiled and linked this in
 				# one command, so there is no link line fmake assembled
@@ -25865,27 +26216,6 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			     "something that was never generated: a code generator "
 			     "that has not run leaves exactly this, a name with no "
 			     "definition anywhere")
-			for _g in (find_ext(root, ".l") + find_ext(root, ".y")
-			           + find_ext(root, ".ll") + find_ext(root, ".yy")):
-				if exclude_by_pattern(conf, _g):
-					continue
-				try:
-					with open(os.path.join(root, _g), errors="replace") as fh:
-						_said = set(re.findall(r"\w+", fh.read()))
-				except OSError:
-					continue
-				_by = "flex" if _g.endswith(("l", "ll")) else "bison"
-				_hit = sorted(set(unprovided) & (
-				    _said | {"yylex" if _by == "flex" else "yyparse"}))
-				if _hit:
-					_c = os.path.splitext(_g)[0] + (
-					    ".cc" if _g.endswith(("ll", "yy")) else ".c")
-					note(f"{_g} has {', '.join(capped(_hit, 3)[0])}, and "
-					     f"{_by} writes C from it: a [generate] rule in "
-					     f"{CONF_FILE} runs it, with command = \"{_by}"
-					     + (" -d" if _by == "bison" else "")
-					     + f" -o $out $in\", inputs = [\"{_g}\"], "
-					       f"outputs = [\"{_c}\"]")
 			linker_provided_aside(target_ident)
 		elif blamed_broken:
 			# Same shape as the .moc ending below it: name the cause that
@@ -25935,6 +26265,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			     "remedy: keep one definition out of this link -- "
 			     f"[project] exclude in {CONF_FILE}, a target's sources, "
 			     f"or a prefix if the files are generated")
+		elif all(_n in unmade for _n, _cl, _r, _c, _d in failed):
+			note("fix the compile error above; nothing is missing here")
 		elif all(_kind_of.get(_n) == "static"
 		         for _n, _cl, _r, _c, _d in failed):
 			# The crate branch above declines this ending because rustc

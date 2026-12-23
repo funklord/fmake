@@ -49826,8 +49826,10 @@ def a_platform_after_a_hyphen_is_a_platform(t):
 	"""ninja's subprocess-win32.cc and tmux's osdep-darwin.c, and BLAKE3's
 	assembly, whose names put the toolchain after the system. Taken for
 	portable, each defined the name a second time."""
-	t.write("a.c", "int get_name(void); int fast(void);\n"
-	        "int main(void) { return get_name() + fast(); }\n")
+	t.write("a.c", "int get_name(void); int fast(void); int dis(void);\n"
+	        "int main(void) { return get_name() + fast() + dis(); }\n")
+	# Not an arch: binutils' disassembler for one is built on any.
+	t.write("aarch64-dis.c", "int dis(void) { return 0; }\n")
 	t.write("osdep-linux.c", "int get_name(void) { return 0; }\n")
 	for n in ("openbsd", "win32"):
 		t.write(f"osdep-{n}.c", "int get_name(void) { return 1; }\n")
@@ -50463,6 +50465,427 @@ def a_grammar_a_source_asks_for_is_generated(t):
 	check(r.returncode == 0 and "GEN y.tab" not in said,
 	      f"the parser the tree ships was written again: {said}")
 	answers(prog, "1\n")
+
+
+@case
+def an_initialised_table_is_found_as_a_definition(t):
+	"""`const char *const names[] = {' and `EXPORT type x = ...;' were not
+	seen, so a file defining nothing else was never proposed: three of
+	libcbor's examples did not link, over its src/allocators.c."""
+	t.write("main.c", "#include \"alloc.h\"\n"
+	        "extern const char *const colour_names[];\n"
+	        "int main(void)\n{\n\tvoid *p = lib_malloc(3);\n"
+	        "\treturn colour_names[0][0] != 'r' || !p;\n}\n")
+	t.write("tables.c", "extern const char *const colour_names[];\n"
+	        'const char *const colour_names[] = { "red", "green" };\n')
+	t.write("alloc.h", "#include <stddef.h>\n"
+	        '#define LIB_EXPORT __attribute__((visibility("default")))\n'
+	        "typedef void *(*lib_malloc_t)(size_t);\n"
+	        "LIB_EXPORT extern lib_malloc_t lib_malloc;\n")
+	t.write("hooks.c", '#include <stdlib.h>\n#include "alloc.h"\n'
+	        "LIB_EXPORT lib_malloc_t lib_malloc = malloc;\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"did not link: {r.stdout}{r.stderr}")
+
+
+@case
+def a_test_including_a_source_does_not_stand_in_for_it(t):
+	"""A test that includes "../src/foo.c" to reach its statics defines all
+	of foo.c, and every other test calling foo() was refused as ambiguous:
+	tinycbor's whole `fmake test'."""
+	t.write("src/foo.h", "int foo(void);\n")
+	t.write("src/foo.c", '#include "foo.h"\n'
+	        "static int twice(int x) { return 2 * x; }\n"
+	        "int foo(void) { return twice(21); }\n")
+	t.write("tests/inner_test.c", '#include "../src/foo.c"\n'
+	        "int main(void) { return twice(2) != 4; }\n")
+	t.write("tests/use_test.c", '#include "../src/foo.h"\n'
+	        "int main(void) { return foo() != 42; }\n")
+	r = t.fmake("test")
+	check("2 tests passed" in r.stdout + r.stderr,
+	      f"both tests did not run: {r.stdout}{r.stderr}")
+
+
+@case
+def a_wrapper_header_is_not_the_header_it_wraps(t):
+	"""hiredis's adapters/ae.h includes <ae.h>, the library it adapts.
+	Answered with itself it put -Iadapters on every line, and net.c got
+	adapters/poll.h for <poll.h>."""
+	t.write("adapters/ae.h", "#ifndef A_AE_H\n#define A_AE_H\n"
+	        "#include <ae.h>\n#endif\n")
+	t.write("adapters/poll.h", "#ifndef A_POLL_H\n#define A_POLL_H\n#endif\n")
+	t.write("examples/use_ae.c", "#include <adapters/ae.h>\n"
+	        "int main(void) { return 0; }\n")
+	t.write("net.c", "#include <poll.h>\nint main(void)\n{\n"
+	        "\tstruct pollfd p; p.fd = 0; return poll(&p, 0, 0);\n}\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(os.path.isfile(os.path.join(t.dir, "net")),
+	      f"net.c got adapters/poll.h: {out}")
+	check("it is in this tree, at adapters/ae.h" not in out,
+	      f"adapters/ae.h is offered as the ae.h it includes: {out}")
+
+
+@case
+def an_installed_library_standing_in_for_the_tree_is_said(t):
+	"""libzip without its config.h: thirty of its files failed, thirty
+	times one message, and no word that its examples had been linked with
+	the libzip installed here."""
+	if not os.path.isfile("/usr/include/zlib.h"):
+		raise Skip("no zlib development files")
+	names = ("adler32", "crc32", "zlibVersion", "compressBound",
+	         "zlibCompileFlags")
+	for f in names:
+		t.write(f"src/{f}.c", '#include "made_by_configure.h"\n'
+		        f"long {f}(void) {{ return 1; }}\n")
+	t.write("prog.c", "long adler32(long, void *, int);\n"
+	        "long crc32(long, void *, int), compressBound(long);\n"
+	        "long zlibCompileFlags(void);\nconst char *zlibVersion(void);\n"
+	        "int main(void)\n{\n\treturn !(adler32(0, 0, 0) + crc32(0, 0, 0)"
+	        " + compressBound(1)\n\t         + zlibCompileFlags()"
+	        " + zlibVersion()[0]);\n}\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("-lz, installed here, was linked for" in out,
+	      f"nothing says whose code runs: {out}")
+	check(out.count("every target linked without") == 1,
+	      f"one cause is said several times: {out}")
+
+
+@case
+def a_library_of_a_tree_called_lib_has_one_lib(t):
+	"""libev's checkout made liblibev.a, which nobody links."""
+	t.write("libwidget-1.2/widget.c", "int widget(void) { return 1; }\n")
+	at = os.path.join(t.dir, "libwidget-1.2")
+	r = t.fmake("-C", at)
+	check(r.returncode == 0 and os.path.isfile(os.path.join(at, "libwidget.a")),
+	      f"no libwidget.a: {os.listdir(at)} {r.stdout}{r.stderr}")
+
+
+@case
+def fmake_test_says_what_it_did_not_run(t):
+	"""With no tests it died of an unknown target `test'; with a program
+	called test.c it built that and said nothing; and with tests/test.c
+	beside other tests it built that one and ran none."""
+	t.write("a/prog.c", "int main(void) { return 0; }\n")
+	r = t.fmake("-C", os.path.join(t.dir, "a"), "test")
+	check("no test programs here" in r.stdout + r.stderr,
+	      f"no tests: {r.stdout}{r.stderr}")
+	b = os.path.join(t.dir, "b")
+	t.write("b/test.c", "int main(void) { return 0; }\n")
+	r = t.fmake("-C", b, "test")
+	check("fmake --run test.c" in r.stdout + r.stderr,
+	      f"built test, did not run it, did not say: {r.stdout}{r.stderr}")
+	t.write("b/test.c", "/** @test */\nint main(void) { return 0; }\n")
+	r = t.fmake("-C", b, "test")
+	check("1 test passed" in r.stdout + r.stderr,
+	      f"@test in test.c does not run: {r.stdout}{r.stderr}")
+	for f in ("prog", "tests/test", "tests/more"):
+		t.write(f"c/{f}.c", "int main(void) { return 0; }\n")
+	r = t.fmake("-C", os.path.join(t.dir, "c"), "test")
+	check("2 tests passed" in r.stdout + r.stderr,
+	      f"tests/test.c beside another: {r.stdout}{r.stderr}")
+
+
+@case
+def a_template_is_named_beside_other_platforms_copies(t):
+	"""mxml and libconfuse keep a config.h for each Windows compiler, and a
+	reader on Linux was offered those and not told of config.h.in."""
+	t.write("prog.c", "#include <config.h>\n"
+	        "int main(void) { return HAVE_X; }\n")
+	t.write("config.h.in", "#undef HAVE_X\n")
+	for d in ("windows", "xcode"):
+		t.write(f"{d}/config.h", "#define HAVE_X 1\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("config.h.in is its template" in out,
+	      f"the template at the root is not mentioned: {out}")
+
+
+@case
+def a_library_missing_a_member_is_not_archived(t):
+	"""ar was run over an object that was never made and then blamed."""
+	t.write("one.c", "int one(void) { return 1; }\n")
+	t.write("two.c", "int two(void) { return undeclared_thing; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "ar itself failing" not in out
+	      and "two.c did not compile" in out,
+	      f"the file is not named as the cause: {out}")
+
+
+@case
+def a_function_the_trees_own_header_guards_names_the_macro(t):
+	"""libtomcrypt declares its internal functions under `#ifdef
+	LTC_SOURCE', which its makefiles pass."""
+	t.write("src/headers/lib_part.h", "#if ! defined(LIB_PART_H)\n"
+	        "#define LIB_PART_H\nint api(void);\n#ifdef LIB_SOURCE\n"
+	        "int inner(int x);\n#endif\n#endif\n")
+	t.write("src/headers/lib.h", "#include <lib_part.h>\n")
+	t.write("src/api.c", '#include "lib.h"\n'
+	        "int api(void) { return inner(1); }\n")
+	t.write("src/inner.c", '#include "lib.h"\n'
+	        "int inner(int x) { return x; }\n")
+	t.write("prog.c", '#include "lib.h"\n'
+	        "int main(void) { return api() - 1; }\n")
+	t.write("makefile.unix", "CFLAGS += -Isrc/headers -DLIB_SOURCE\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("inner is declared in src/headers/lib_part.h:5 only with "
+	      "LIB_SOURCE defined" in out, f"the guard is not named: {out}")
+	t.write("fmake.toml", '[project]\ndefines = ["LIB_SOURCE"]\n')
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"the advice does not build it: {r.stdout}{r.stderr}")
+
+
+@case
+def a_helper_of_tests_not_built_is_not_unreached(t):
+	"""A bare build holds the tests back, and then said of their helpers
+	that nothing reaches them."""
+	t.write("prog.c", "int main(void) { return 0; }\n")
+	t.write("tests/a_test.c", "int check(int);\n"
+	        "int main(void) { return check(1); }\n")
+	t.write("tests/helper.c", "int check(int x) { return x != 1; }\n")
+	t.write("stray.c", "int stray(void) { return 1; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("stray.c not compiled: nothing reaches it" in out,
+	      f"a real stray is no longer said: {out}")
+	check("helper.c not compiled" not in out,
+	      f"tests/helper.c is reached by a_test: {out}")
+
+
+@case
+def one_of_many_in_a_directory_is_not_named_after_it(t):
+	"""libconfuse's examples/env.c beside tests/env.c was called `examples',
+	one of twelve programs there. A program alone in its directory still
+	takes the directory's name."""
+	for f in ("examples/env", "examples/simple", "examples/cli", "tests/env",
+	          "tests/list", "probe/one/p", "probe/two/p"):
+		t.write(f"{f}.c", "int main(void) { return 0; }\n")
+	r = t.fmake()
+	made = set(os.listdir(t.dir))
+	check(r.returncode == 0 and {"examples_env", "one", "two"} <= made,
+	      f"built {made}: {r.stdout}{r.stderr}")
+
+
+@case
+def main_with_a_capital_names_no_program(t):
+	"""MiniSat's core/Main.cc built a program called Main."""
+	for f in ("proj/src/Main.cpp", "proj/gui/Main.cc"):
+		t.write(f, "int main() { return 0; }\n")
+	at = os.path.join(t.dir, "proj")
+	r = t.fmake("-C", at)
+	made = set(os.listdir(at))
+	check({"proj", "proj-gui"} <= made and "Main" not in made,
+	      f"built {made}: {r.stdout}{r.stderr}")
+
+
+@case
+def q_object_in_a_string_is_no_class(t):
+	"""uncrustify has the word in its keyword table, and was said to declare
+	a class for moc. A real one after a string and a quote is still seen."""
+	t.write("words.h", 'static const char *const words[] = { "class", '
+	        '"a \\" Q_OBJECT", R"x(\nQ_GADGET )" )x" };\n')
+	t.write("a.cpp", '/** @target prog */\n#include "words.h"\n'
+	        'static const char *const more = "Q_OBJECT";\n'
+	        "int main() { return words[0][0] != 99 || more[0] != 81; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and "Q_OBJECT" not in out and "MOC" not in out,
+	      f"a string was taken for a class: {out}")
+	t.write("a.cpp", "static const char q = '\"'; "
+	        'static const char *s = "x";\n'
+	        "class W { Q_OBJECT }; int main() { return 0; }\n")
+	r = t.fmake("-n")
+	out = r.stdout + r.stderr
+	check("a.cpp declares a Q_OBJECT class" in out,
+	      f"a real one is missed: {out}")
+
+
+@case
+def an_incbin_file_in_the_tree_is_pointed_at(t):
+	"""Stockfish takes its network in through the assembler, from src/,
+	where its own make runs the compiler."""
+	if platform.system() != "Linux":
+		raise Skip("ELF assembly")
+	t.write("src/a.c", '/** @target prog */\n'
+	        '__asm__(".section .rodata\\n.globl blob\\n'
+	        'blob: .incbin \\"net.bin\\"\\n.previous\\n");\n'
+	        "extern const char blob[];\n"
+	        "int main(void) { return blob[0] != 'A'; }\n")
+	t.write("src/net.bin", "A\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("include-dirs = ['src']" in out, f"where it is is not said: {out}")
+	t.write("fmake.toml", '[project]\ninclude-dirs = ["src"]\n')
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 0,
+	      f"the advice does not build it: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	os.unlink(os.path.join(t.dir, "src/net.bin"))
+	r = t.fmake()
+	check("include-dirs" not in r.stdout + r.stderr,
+	      f"a file that is not here is placed: {r.stdout}{r.stderr}")
+
+
+@case
+def a_trees_copy_of_a_kernel_header_is_used(t):
+	"""can-utils, ethtool and iproute2 carry linux/*.h of their own, newer
+	than the system's or with more in it."""
+	if not os.path.isfile("/usr/include/linux/kernel.h"):
+		raise Skip("no kernel headers")
+	t.write("include/linux/kernel.h",
+	        "#include <stdint.h>\ntypedef uint32_t u32;\n")
+	t.write("src/main.c", "#include <linux/kernel.h>\n"
+	        "int main(void) { u32 v = 0; return v; }\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"the system's was taken: {r.stdout}{r.stderr}")
+	# A file merely called kernel.h is not one.
+	shutil.rmtree(os.path.join(t.dir, "include"))
+	t.write("src/kernel.h", "#error not this one\n")
+	t.write("src/main.c", "#include <linux/kernel.h>\n"
+	        "int main(void) { return 0; }\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"src/kernel.h was taken: {r.stdout}{r.stderr}")
+
+
+@case
+def kernel_doc_arguments_are_not_directives(t):
+	"""`@lib: libmtd descriptor' documents an argument called lib."""
+	t.write("main.c", "/**\n * f - nothing\n * @lib: libmtd descriptor\n */\n"
+	        "/* g:\n * @data: a buffer\n */\nint main(void) { return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("not a directive" not in out and "ordinary comment" not in out,
+	      f"kernel-doc is read as a directive: {out}")
+	t.write("main.c", "/** @targt x */\nint main(void) { return 0; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("did you mean @target" in out, f"a typo is no longer said: {out}")
+
+
+@case
+def a_fragment_only_a_program_includes_fails_nothing(t):
+	"""can-utils' can-calc-bit-timing.c includes five versions of the
+	kernel's algorithm, which mean nothing by themselves. The program was
+	built and the run failed."""
+	t.write("calc.c", 'typedef unsigned int u32;\n#include "algo_v1.c"\n'
+	        "int main(void) { return (int)calc(0); }\n")
+	t.write("algo_v1.c", "static u32 calc(u32 v) { return v; }\n")
+	for which in ("first", "second"):
+		r = t.fmake()
+		check(r.returncode == 0, f"the {which} run: {r.stdout}{r.stderr}")
+	t.write("f.c", "int f(void) { return nope; }\n")
+	t.write("other.c", "int f(void);\nint main(void) { return f(); }\n")
+	r = t.fmake()
+	check(r.returncode != 0, "a source that does not compile passed")
+
+
+@case
+def a_stand_in_with_other_arguments_is_still_one(t):
+	"""squashfs-tools' xattr.h stands in for xattr.c where the option is
+	off, with other argument types: conflicting, not redefined."""
+	t.write("xattr.h", "#ifdef XATTR_SUPPORT\n"
+	        "extern int get_xattr(int, unsigned int *, int *);\n"
+	        "extern int put_xattr(int);\n#else\n"
+	        "static inline int get_xattr(int i, unsigned int *n, int j) "
+	        "{ return i + j + !n; }\n"
+	        "static inline int put_xattr(int i) { return i; }\n#endif\n")
+	t.write("xattr.c", '#include "xattr.h"\n'
+	        "int get_xattr(int i, unsigned int *n, int *j) "
+	        "{ return i + !n + !j; }\nint put_xattr(int i) { return i + 1; }\n")
+	t.write("main.c", '#include "xattr.h"\nint main(void)\n{\n'
+	        '\treturn get_xattr(0, (unsigned int *)"", 0) + put_xattr(0);\n}\n')
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"a source the header switches off failed: {r.stdout}{r.stderr}")
+
+
+@case
+def the_programs_a_stray_one_does_not_stop_are_named(t):
+	"""hdparm's own program is whole, and what stopped the tree is one in
+	contrib/ that its Makefile does not build."""
+	t.write("hdparm.c", "int prefer;\nint sg(void);\n"
+	        "int main(void) { return sg(); }\n")
+	t.write("sgio.c", "extern int prefer;\nint sg(void) { return prefer; }\n")
+	t.write("contrib/bad.c", "int sg(void);\nint main(void) { return sg(); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("build by name: fmake hdparm" in out
+	      and 'exclude = ["contrib/bad.c"]' in out,
+	      f"the way to build hdparm is not said: {out}")
+	r = t.fmake("hdparm")
+	check(r.returncode == 0, f"by name: {r.stdout}{r.stderr}")
+	t.write("fmake.toml", '[project]\nexclude = ["contrib/bad.c"]\n')
+	r = t.fmake()
+	check(r.returncode == 0, f"excluded: {r.stdout}{r.stderr}")
+
+
+@case
+def a_trees_features_h_does_not_answer_the_c_librarys(t):
+	"""vsftpd keeps a features.h at its root, every libc header includes
+	<features.h>, and -I. gave them vsftpd's. A directory whose other
+	header is wanted by <> keeps its -I."""
+	t.write("features.h", "int feature(void);\n")
+	t.write("features.c", '#include "features.h"\n'
+	        "int feature(void) { return 3; }\n")
+	t.write("sub/main.c", '/** @target prog */\n#include "features.h"\n'
+	        "#include <stdio.h>\n#include <sys/types.h>\n"
+	        "int main(void) { off_t n = feature(); return (int)n; }\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 3,
+	      f"libc got the tree's features.h: {r.stdout}{r.stderr}")
+	os.rename(os.path.join(t.dir, "features.h"), os.path.join(t.dir, "feat.h"))
+	t.write("own.h", "#define OWN 3\n")
+	t.write("features.c", '#include <own.h>\n#include "feat.h"\n'
+	        "int feature(void) { return OWN; }\n")
+	t.write("sub/main.c", '/** @target prog */\n#include "feat.h"\n'
+	        "int main(void) { return feature(); }\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"<own.h> not found: {r.stdout}{r.stderr}")
+
+
+@case
+def programs_told_apart_far_up_their_paths_are_named(t):
+	"""flac's examples: c and cpp, each with decode/file/main.c and
+	encode/file/main.c. Four programs called `file' refused the tree."""
+	for l in ("c", "cpp"):
+		for w in ("decode", "encode"):
+			t.write(f"examples/{l}/{w}/file/main.c",
+			        "int main(void) { return 0; }\n")
+	t.write("tool.c", "int main(void) { return 0; }\n")
+	r = t.fmake()
+	made = set(os.listdir(t.dir))
+	check(r.returncode == 0
+	      and {"c_decode_file", "cpp_encode_file", "tool"} <= made,
+	      f"built {made}: {r.stdout}{r.stderr}")
+
+
+@case
+def a_missing_headers_writer_is_sought_where_it_is_asked_for(t):
+	"""speex's speex_config_types.h.in is beside the header that includes
+	what it makes, not by any source; and x264's configure, written by
+	hand, has no template. Both were said to be packages."""
+	t.write("include/spx/spx_config_types.h.in",
+	        "typedef @SIZE16@ spx_int16_t;\n")
+	t.write("include/spx/spx_types.h", '#include "spx_config_types.h"\n')
+	t.write("src/main.c", '#include "spx/spx_types.h"\n'
+	        "int main(void) { spx_int16_t v = 0; return v; }\n")
+	t.write("configure", "#!/bin/sh\n# config.h: not a line that writes it\n"
+	        "rm -f config.h\n"
+	        'define() { echo "#define $1 $2" >> config.h; }\n'
+	        "define WIDTH 8\n")
+	t.write("other.c", '#include "config.h"\n'
+	        "int main(void) { return WIDTH - 8; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("spx_config_types.h.in is its template" in out,
+	      f"the template beside the header is not found: {out}")
+	check("configure:4 writes it" in out,
+	      f"what a configure writes itself is not found: {out}")
 
 
 # ---------------------------------------------------------------------------

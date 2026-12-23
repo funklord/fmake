@@ -770,6 +770,7 @@ that had been green about nothing for five commits ·
 [718. Names that say more than one thing](#718-names-that-say-more-than-one-thing)
 [719. What a GTK program's build writes for it](#719-what-a-gtk-programs-build-writes-for-it)
 [720. bison and flex, where a source asks](#720-bison-and-flex-where-a-source-asks)
+[721. Libraries, and trees of many programs](#721-libraries-and-trees-of-many-programs)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52564,3 +52565,69 @@ A `-p` prefix that only a Makefile passes is not seen. byacc's own dialect
 is not told apart from bison's.
 
 Case `a_grammar_a_source_asks_for_is_generated`.
+
+## 721. Libraries, and trees of many programs
+
+From twenty-seven released C libraries, and as many trees of several
+programs. What each cost is in its case.
+
+- **Definitions the scan missed**: `const char *const names[] = {` and
+  `EXPORT type x = ...;`. An initialiser is required, so a header's `EXTERN
+  int x;` stays a declaration.
+- **A test that includes `../src/foo.c`** defines all of foo.c, and made
+  `foo` ambiguous for every other test. A program is never what another
+  takes a symbol from where a file that is none has it.
+- **A wrapper's own name.** `adapters/ae.h` includes `<ae.h>`, the library
+  it adapts, and was resolved to itself, which put `adapters/poll.h` before
+  the system's.
+- **The system's headers include each other.** vsftpd's `features.h` was
+  handed to libc by `-I.`, though no file of the tree writes `<features.h>`.
+  Section 700's `-iquote` applies wherever the system has the name.
+- **The tree's own `linux/*.h`** is used before the system's: can-utils and
+  ethtool carry it for that.
+- **An installed library stood in for the tree's own** where the tree's
+  sources did not compile, said in thirty like messages that never named it
+  (libzip). One message, and the library by name. The build still succeeds:
+  a bundled copy beside an installed library is ordinary.
+- **Names.** A tree called libev makes libev.a and not liblibev.a.
+  `examples/env.c`, one of twelve there, is `examples_env` and not
+  `examples`. flac's four `main.c` get `c_decode_file` and so on.
+  `Main.cc` is as little a name as `main.cc`.
+- **`fmake test`** with no tests, with a program called `test`, and with a
+  test called `test` each ran nothing, and one said so.
+- **A fragment that a program's own file includes** no longer fails a build
+  that linked, and a source its header switches off is excused also where
+  the stand-in's argument types differ (section 684).
+- **Messages**: a library with a member that did not compile is not archived
+  and ar is not blamed; a function that the tree's own header holds behind a
+  macro names the macro; the template at the root is named beside other
+  platforms' `config.h`; the template beside the header that asked, and a
+  configure written by hand, are found; `.incbin` of a file that is in the
+  tree says where; programs a stray one does not stop are named; `Q_OBJECT`
+  in a string and a kernel-doc `@lib:` are neither.
+
+Not done: a source its Makefile compiles twice with different macros
+(libtomcrypt's `aes_enc.o`), and `main` written through a macro in another
+file (expat's xmlwf, libdeflate).
+
+Cases `an_initialised_table_is_found_as_a_definition`,
+`a_test_including_a_source_does_not_stand_in_for_it`,
+`a_wrapper_header_is_not_the_header_it_wraps`,
+`a_trees_features_h_does_not_answer_the_c_librarys`,
+`a_trees_copy_of_a_kernel_header_is_used`,
+`an_installed_library_standing_in_for_the_tree_is_said`,
+`a_library_of_a_tree_called_lib_has_one_lib`,
+`one_of_many_in_a_directory_is_not_named_after_it`,
+`programs_told_apart_far_up_their_paths_are_named`,
+`main_with_a_capital_names_no_program`, `fmake_test_says_what_it_did_not_run`,
+`a_fragment_only_a_program_includes_fails_nothing`,
+`a_stand_in_with_other_arguments_is_still_one`,
+`a_library_missing_a_member_is_not_archived`,
+`a_function_the_trees_own_header_guards_names_the_macro`,
+`a_template_is_named_beside_other_platforms_copies`,
+`a_missing_headers_writer_is_sought_where_it_is_asked_for`,
+`an_incbin_file_in_the_tree_is_pointed_at`,
+`the_programs_a_stray_one_does_not_stop_are_named`,
+`a_helper_of_tests_not_built_is_not_unreached`,
+`q_object_in_a_string_is_no_class` and
+`kernel_doc_arguments_are_not_directives`.
