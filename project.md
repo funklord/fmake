@@ -768,6 +768,7 @@ that had been green about nothing for five commits ·
 [716. The tests that built are run](#716-the-tests-that-built-are-run)
 [717. What a daemon's and a terminal's tree say of themselves](#717-what-a-daemons-and-a-terminals-tree-say-of-themselves)
 [718. Names that say more than one thing](#718-names-that-say-more-than-one-thing)
+[719. What a GTK program's build writes for it](#719-what-a-gtk-programs-build-writes-for-it)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52485,3 +52486,51 @@ Cases `a_platform_after_a_hyphen_is_a_platform`,
 `a_libraries_root_is_in_it_beside_its_sources`,
 `an_ejected_install_builds_no_tests` and
 `a_function_a_macro_heads_is_found`.
+
+## 719. What a GTK program's build writes for it
+
+From released GTK, GLib and plain X11 programs, and two Wayland compositors.
+No GTK 3 program compiled at all, for a reason in one line; the rest is
+sections 695 and 707 again, files a source names and a generator writes.
+
+- **gdk-3.0 answered for GTK.** Its `.pc` names `/usr/include/gtk-3.0` as
+  gtk+-3.0's does, comes first in the alphabet, and does not need ATK, which
+  `<gtk/gtk.h>` includes. Of the packages naming one directory the header's
+  is the one with its name now, or its path's first word, and of several the
+  shortest.
+- **GTK 2 answered for GTK 3.** The two spell every header alike. A module
+  that the tree's own configure.ac, meson.build or Makefile names, or an
+  `@pkg`, wins. Those files are read for words that are installed modules
+  and for nothing else. Where only another major than the one named is
+  installed, a failed compile says so.
+- **GResources.** A GTK program opens its windows as `"/org/x/window.ui"`,
+  declared in a `.gresource.xml`. glib-compile-resources writes an object
+  that registers itself, so no symbol asks for it, and the program linked
+  and stopped at its first window. The path is the use, as `":/x.ui"` is in
+  Qt's (section 71), so the program that opens it gets it. The header, the
+  prefix of its functions and `--manual-register` are read from the includes
+  and calls.
+- **glib-genmarshal** for an `x-marshal.h` beside `x-marshal.list`, with the
+  prefix from the calls.
+- **`config.def.h`** is `config.h` until there is one: dwm, st, dmenu and
+  the programs that follow them. The copy goes to `.fmake`, so the first
+  build writes nothing beside the sources and a config.h made later wins.
+- **A protocol header wlroots wants.** `<wlr/types/wlr_xdg_shell.h>`
+  includes `"xdg-shell-protocol.h"` and leaves writing it to the compositor.
+  labwc and cage never name it. wlroots' installed headers are read for
+  such names, in a tree that includes one of them.
+- An old `AC_INIT(main.c)` is not quoted as where the version is, and a
+  function that a flex or bison file defines is not "defined nowhere".
+
+Not inferred: gdbus-codegen, since the name of its output, the prefix and
+the namespace are all the build's to choose, and GSettings schemas, which
+are installed and not compiled in.
+
+Cases `of_packages_sharing_a_directory_the_headers_own_is_used`,
+`of_two_majors_the_one_the_tree_asks_for_is_used`,
+`a_gresource_is_embedded_for_the_program_that_opens_it`,
+`marshallers_are_written_from_their_list`,
+`config_def_h_is_config_h_until_there_is_one`,
+`a_protocol_header_wlroots_wants_is_written`,
+`an_old_autoconf_version_is_quoted_from_its_line` and
+`a_function_in_a_flex_file_is_not_defined_nowhere`.

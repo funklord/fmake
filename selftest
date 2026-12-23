@@ -50071,6 +50071,241 @@ def a_rust_program_wanting_c_from_its_tree_is_told(t):
 	check(not left, f"rustc's objects are left in the tree: {left}")
 
 
+def _pc_file(t, name, cflags, version=9, requires=""):
+	t.write(f"pc/{name}.pc", f"Name: {name}\nDescription: x\n"
+	        f"Version: {version}\nRequires: {requires}\n"
+	        f"Cflags: {cflags}\nLibs:\n")
+
+
+@case
+def of_packages_sharing_a_directory_the_headers_own_is_used(t):
+	"""gdk-3.0.pc names /usr/include/gtk-3.0 as gtk+-3.0.pc does, comes
+	first in the alphabet, and does not need ATK, which <gtk/gtk.h>
+	includes: no GTK 3 program compiled. A made-up kit of that shape."""
+	if not shutil.which("pkg-config"):
+		raise Skip("no pkg-config")
+	inc = os.path.join(t.dir, "inc")
+	t.write("inc/gtk/gtk/gtk.h", "#include <atk/atk.h>\n")
+	t.write("inc/atk/atk/atk.h", "enum { ATK = 0 };\n")
+	_pc_file(t, "atk", f"-I{inc}/atk")
+	_pc_file(t, "gdk-9.0", f"-I{inc}/gtk")
+	for n in ("gtk+-9.0", "gtk+-x11-9.0"):
+		_pc_file(t, n, f"-I{inc}/gtk", requires="gdk-9.0 atk")
+	t.write("app/main.c", "#include <gtk/gtk.h>\n"
+	        "int main(void) { return ATK; }\n")
+	r = t.fmake("-C", os.path.join(t.dir, "app"),
+	            env={"PKG_CONFIG_PATH": os.path.join(t.dir, "pc")})
+	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+
+
+@case
+def of_two_majors_the_one_the_tree_asks_for_is_used(t):
+	"""GTK 2 and 3 spell every header alike, and a tree asking for gtk+-3.0
+	got GTK 2's, first in the alphabet. What its own build passes to
+	pkg-config decides, and an @pkg does. Where only the other major is
+	installed, that is said: viewnior is GTK 2's, and what came out was a
+	screen of unknown types naming no library."""
+	if not shutil.which("pkg-config"):
+		raise Skip("no pkg-config")
+	env = {"PKG_CONFIG_PATH": os.path.join(t.dir, "pc")}
+	for v in (8, 9):
+		t.write(f"g{v}/ntk/ntk.h", f"#define NTK_MAJOR {v}\n")
+		for n in ("ndk", "ntk+"):
+			_pc_file(t, f"{n}-{v}.0", f"-I{t.dir}/g{v}", v)
+	app = os.path.join(t.dir, "app")
+	for want, name, text, first in (
+	    (9, "configure.ac", "PKG_CHECK_MODULES([NTK], [ntk+-9.0 >= 9.1])\n", ""),
+	    (8, "configure.ac", "PKG_CHECK_MODULES([NTK], [ntk+-8.0 >= 8.1])\n", ""),
+	    (9, "meson.build", "dependency('ntk+-9.0')\n", ""),
+	    (9, "", "", "/*! @pkg ntk+-9.0 */\n")):
+		shutil.rmtree(app, ignore_errors=True)
+		t.write("app/main.c", first + "#include <ntk/ntk.h>\n"
+		        f"int main(void) {{ return NTK_MAJOR != {want}; }}\n")
+		if name:
+			t.write(f"app/{name}", text)
+		r = t.fmake("-C", app, env=env)
+		check(r.returncode == 0, f"{text or first!r}: {r.stdout}{r.stderr}")
+		check(t.run("app/app").returncode == 0,
+		      f"{text or first!r}: the other major's header was used")
+	shutil.rmtree(app)
+	t.write("app/main.c", "#include <ntk/ntk.h>\n"
+	        "int main(void) { NdkGC gc = 0; return gc; }\n")
+	for text, says in (("dependency('ntk+-2.0')\n", True),
+	                   ("dependency('ntk+-2.0')\ndependency('ntk+-9.0')\n",
+	                    False)):
+		t.write("app/meson.build", text)
+		r = t.fmake("-C", app, env=env)
+		out = r.stdout + r.stderr
+		check(("asks for ntk+-2.0" in out) == says,
+		      f"{text!r}: the missing major should{'' if says else ' not'} "
+		      f"be named: {out}")
+
+
+@case
+def a_gresource_is_embedded_for_the_program_that_opens_it(t):
+	"""A GTK program opens its windows by a path in a .gresource.xml. The
+	object registers itself, so nothing refers to it: the program linked
+	and stopped at its first window. With the header its build names, and
+	registered by hand, and beside another program's; and in an ejected
+	build."""
+	if (not shutil.which("glib-compile-resources") or subprocess.run(
+	        ["pkg-config", "--exists", "gio-2.0"]).returncode):
+		raise Skip("no gio-2.0 and glib-compile-resources")
+	xml = ('<gresources><gresource prefix="/org/{0}"><file>ui/w.ui</file>'
+	       "</gresource></gresources>\n")
+	opens = ("#include <gio/gio.h>\n{0}int main(void)\n{{\n{1}"
+	         '\treturn !g_resources_lookup_data("/org/{2}/ui/w.ui", 0, '
+	         "NULL);\n}}\n")
+	for d, inc, call in (
+	    ("a", "", ""),
+	    ("b", '#include "demo-resources.h"\n',
+	     "\tdemo_app_register_resource();\n"),
+	    ("e", '#include <sys/resource.h>\n#include "resources.h"\n',
+	     "\tresources_register_resource();\n")):
+		t.write(f"{d}/data/ui/w.ui", "hello\n")
+		t.write(f"{d}/data/demo.gresource.xml", xml.format("demo"))
+		t.write(f"{d}/main.c", opens.format(inc, call, "demo"))
+	t.write("e/data/other.gresource.xml", xml.format("other"))
+	t.write("e/other/other.c", opens.format("", "", "other"))
+	for d in "abe":
+		at = os.path.join(t.dir, d)
+		r = t.fmake("-C", at)
+		check(r.returncode == 0, f"{d}: {r.stdout}{r.stderr}")
+		check(t.run(f"{d}/{d}").returncode == 0,
+		      f"{d}: the resource is not in the program")
+	# A release that carries what its own build generated: that is linked.
+	t.write("k/main.c", opens.format("", "", "demo"))
+	t.write("k/demo.gresource.xml", xml.format("demo"))
+	t.write("k/ui/w.ui", "hello\n")
+	at = os.path.join(t.dir, "k")
+	subprocess.run(["glib-compile-resources", "--generate-source",
+	                "--target=demo-resources.c", "demo.gresource.xml"],
+	               cwd=at, check=True)
+	r = t.fmake("-C", at)
+	check(r.returncode == 0 and "GEN" not in r.stdout,
+	      f"the generated file it ships is not used: {r.stdout}{r.stderr}")
+	check(t.run("k/k").returncode == 0, "the shipped resource is not linked")
+	at = os.path.join(t.dir, "a")
+	r = t.fmake("-C", at)
+	check("CC " not in r.stdout, f"a second build compiled: {r.stdout}")
+	r = t.fmake("-C", at, "--eject")
+	check(r.returncode == 0, f"--eject: {r.stderr}")
+	t.write("a/Makefile", r.stdout)
+	shutil.rmtree(os.path.join(at, ".fmake"))
+	os.unlink(os.path.join(at, "a"))
+	r = subprocess.run(["make"], cwd=at, capture_output=True, text=True,
+	                   timeout=100)
+	check(r.returncode == 0 and t.run("a/a").returncode == 0,
+	      f"the ejected build does not embed it: {r.stdout}{r.stderr}")
+
+
+@case
+def marshallers_are_written_from_their_list(t):
+	"""x-marshal.h beside x-marshal.list is glib-genmarshal's to write, with
+	the prefix the program calls them by."""
+	if (not shutil.which("glib-genmarshal") or subprocess.run(
+	        ["pkg-config", "--exists", "gobject-2.0"]).returncode):
+		raise Skip("no gobject-2.0 and glib-genmarshal")
+	t.write("my-marshal.list", "# comment\nVOID:ENUM, ENUM\n")
+	t.write("main.c", "/** @target prog */\n#include <glib-object.h>\n"
+	        '#include "my-marshal.h"\nint main(void)\n{\n'
+	        "\tGClosureMarshal m = _my_marshal_VOID__ENUM_ENUM;\n"
+	        "\treturn m ? 0 : 1;\n}\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+	check(t.run("prog").returncode == 0, "no marshaller")
+
+
+@case
+def config_def_h_is_config_h_until_there_is_one(t):
+	"""dwm, st and dmenu ship config.def.h, which their first make copies
+	to config.h. The copy is not put in the tree, so one made later is the
+	user's own and is used."""
+	t.write("config.def.h", "static const int borderpx = 3;\n")
+	t.write("main.c", '/** @target prog */\n#include "config.h"\n'
+	        "int main(void) { return borderpx; }\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 3,
+	      f"the default is not used: {r.stdout}{r.stderr}")
+	check(not os.path.exists(os.path.join(t.dir, "config.h")),
+	      "config.h was written into the tree")
+	t.write("config.h", "static const int borderpx = 4;\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 4,
+	      f"the user's config.h lost: {r.stdout}{r.stderr}")
+
+
+@case
+def an_old_autoconf_version_is_quoted_from_its_line(t):
+	"""Before autoconf 2.5 the name and version were automake's to be told,
+	and AC_INIT named a file. The line shown for VERSION is the one that
+	holds it."""
+	t.write("main.c", "#include <stdio.h>\n"
+	        'int main(void) { return puts("v" VERSION) < 0; }\n')
+	for name, text, says in (
+	    ("configure.in", "AC_INIT(main.c)\n"
+	     "AM_INIT_AUTOMAKE([app], [2.1.4])\n",
+	     "configure.in:2: AM_INIT_AUTOMAKE"),
+	    ("configure.ac", "AC_INIT([app],\n  [2.1.4])\n"
+	     "AM_INIT_AUTOMAKE([foreign])\n", "configure.ac:1: AC_INIT")):
+		t.write(name, text)
+		r = t.fmake()
+		os.unlink(os.path.join(t.dir, name))
+		out = r.stdout + r.stderr
+		check(says in out, f"{says!r} is not said: {out}")
+
+
+@case
+def a_function_in_a_flex_file_is_not_defined_nowhere(t):
+	"""And the rule offered for it is one fmake takes."""
+	if not shutil.which("flex"):
+		raise Skip("no flex")
+	t.write("main.c", "int flex_parser(void);\n"
+	        "int main(void) { return flex_parser(); }\n")
+	t.write("parse.l", "%option noyywrap\n%%\n.\t;\n%%\n"
+	        "int flex_parser(void)\n{\n\treturn 0;\n}\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	if r.returncode == 0:
+		return              # the grammar's rule is inferred
+	check("parse.l has flex_parser, and flex" in out,
+	      f"the file that has it is not named: {out}")
+	t.write("fmake.toml", '[generate.parse]\ncommand = "flex -o $out $in"\n'
+	        'inputs = ["parse.l"]\noutputs = ["parse.c"]\n')
+	r = t.fmake()
+	check(r.returncode == 0, f"the rule offered fails: {r.stdout}{r.stderr}")
+
+
+@case
+def a_protocol_header_wlroots_wants_is_written(t):
+	"""<wlr/types/wlr_xdg_shell.h> includes "xdg-shell-protocol.h", which
+	wlroots leaves to each compositor's build. labwc and cage never name
+	it, so nothing said it was wanted. A made-up wlroots, whose second
+	header is reached through its first."""
+	for tool in ("wayland-scanner", "pkg-config"):
+		if not shutil.which(tool):
+			raise Skip(f"{tool} not installed")
+	if subprocess.run(["pkg-config", "--exists", "wayland-server"]).returncode:
+		raise Skip("libwayland-dev not installed")
+	_pc_file(t, "wlroots-0.99", f"-I{t.dir}/inc")
+	t.write("inc/wlr/types/wlr_scene.h", "#include <wlr/types/wlr_demo.h>\n")
+	t.write("inc/wlr/types/wlr_demo.h", '#include "demo-v1-protocol.h"\n')
+	t.write("app/protocol/demo-v1.xml", '<?xml version="1.0"?>\n'
+	        '<protocol name="demo_v1">\n<interface name="demo_one" version="1">'
+	        '\n<request name="poke"/>\n<event name="told"/>\n'
+	        "</interface>\n</protocol>\n")
+	# The server's side of it: only that header has a sender for the event.
+	t.write("app/main.c", "#include <wayland-server-core.h>\n"
+	        "#include <wayland-client-core.h>\n"
+	        "#include <wlr/types/wlr_scene.h>\n"
+	        "int main(int n, char **v)\n{\n\t(void)v;\n\tif (n > 5)\n"
+	        "\t\tdemo_one_send_told(0);\n\treturn 0;\n}\n")
+	app = os.path.join(t.dir, "app")
+	r = t.fmake("-C", app, env={"PKG_CONFIG_PATH": f"{t.dir}/pc"})
+	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+	check(t.run("app/app").returncode == 0, "the program does not run")
+
+
 @case
 def a_libraries_root_is_in_it_beside_its_sources(t):
 	"""[target.*] with root and sources both left the root out of a library:
@@ -50125,9 +50360,6 @@ def a_function_a_macro_heads_is_found(t):
 	        "int main(void) { match_suite(); other_suite(); return 0; }\n")
 	r = t.fmake()
 	check(r.returncode == 0, f"did not link: {r.stdout}{r.stderr}")
-
-
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------

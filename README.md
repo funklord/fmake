@@ -105,7 +105,8 @@ build with no build file even when they are awkward ones: Qt programs,
 where `Q_OBJECT`, `#include "ui_*.h"` and the resource paths you open are
 the declarations and moc, uic and rcc follow from them; Wayland programs,
 where `#include "xdg-shell-client-protocol.h"` is the declaration and
-wayland-scanner follows from it; trees that ship
+wayland-scanner follows from it; GTK programs, whose GResources are
+embedded for the program that opens them; trees that ship
 prebuilt `.a` archives; libraries that have to be installed with a `SONAME`
 that still resolves afterwards; C++20 named modules, where the compile
 order is a levelisation of the `import` graph and no build file states it.
@@ -311,6 +312,8 @@ is not in the sources.
 | Rust: what a crate contains | **Always** — the root plus what `mod` draws in | `[target.*] name` where the directory name is wrong |
 | Protocol Buffers: `.pb.h` and `.pb.cc` | **Almost always** — `x.pb.h` names `x.proto` in the tree, and protoc writes both | `[generate.*]` where the header has another name |
 | Wayland: protocol headers and their code | **Almost always** — `NAME-client-protocol.h` names `NAME.xml`, in the tree or installed, and wayland-scanner writes it | `[generate.*]` where the header has another name |
+| GLib: a `.gresource.xml`, and `x-marshal.h` from `x-marshal.list` | **Almost always** — a program opens a path the XML declares, or includes the header, and glib-compile-resources or glib-genmarshal writes it | `[generate.*]` for gdbus-codegen, or where the header has another name |
+| `config.h` from `config.def.h` | **Always** — where a source includes it and there is none yet | a `config.h` of your own |
 | situ: which schemas to compile | **Always** — a source includes the header a schema would write | `[situ] flags` for the rung |
 | Vendored submodules | **Always** — `.gitmodules`, fetched before the tree is read | `--no-submodules` declines it |
 | A project vendored twice | **Always** — the nested copy of a repository a shallower submodule already is, left out and named | `[project] exclude` the top copy to build the nested one |
@@ -1736,7 +1739,7 @@ under `DEBUG`. That is what makes it able to override a file's own
 replaces them too. Only `[project] cflags` in `fmake.toml` **adds** — with
 it, `-Wall` builds with `-Os -Wall`.
 
-**Generated headers other than `ui_*.h`, Wayland's and protobuf's.** A header produced by your own
+**Generated headers other than `ui_*.h`, Wayland's, protobuf's and GLib's.** A header produced by your own
 generator has to be declared with a `[generate.*]` rule or a pattern rule in
 `fmake.mk`; the include scan cannot follow what does not exist yet.
 

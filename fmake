@@ -1555,6 +1555,17 @@ RE_QOBJECT = re.compile(
 # "qrc:/..." when a URL is wanted. Matched against the comment-stripped text,
 # which keeps string literals -- the literal is the whole point here, and a
 # path named in a comment is not a use.
+# GLib's own shape of the same thing: a GResource path is a literal with no
+# colon, "/org/gnome/Foo/window.ui" or "resource:///org/...". The function
+# glib-compile-resources writes and the marshallers glib-genmarshal does are
+# called by the prefix the build gave them (section 719).
+RE_GRESOURCE_PATH = re.compile(r'"(?:resource://)?(/[^"\\\n]+)"')
+RE_GRESOURCE_CALL = re.compile(
+    r"\b([A-Za-z_]\w*?)_(get|register|unregister)_resource\s*\(")
+RE_GMARSHAL = re.compile(
+    r"\b(\w+?)_((?:VOID|BOOLEAN|CHAR|UCHAR|INT|UINT|LONG|ULONG|INT64|UINT64"
+    r"|ENUM|FLAGS|FLOAT|DOUBLE|STRING|PARAM|BOXED|POINTER|OBJECT|VARIANT"
+    r"|NONE|BOOL)__[A-Z0-9_]+)\b")
 RE_QRC_PATH = re.compile(r'"(?:qrc)?:(/[^"\\\n]*)"')
 
 # The other way a program says it wants a resource, and the exact one: this
@@ -1960,6 +1971,11 @@ def scan_source(path):
 	    "modhdr":   sorted(set(RE_MODULE_HEADER_UNIT.findall(code))),
 	    "qrc":      sorted(set(RE_QRC_PATH.findall(code))),
 	    "qrc_init": sorted(set(RE_QRC_INIT.findall(code))),
+	    "gres":     sorted(set(RE_GRESOURCE_PATH.findall(code))),
+	    "gres_fn":  sorted(set(RE_GRESOURCE_CALL.findall(code))),
+	    "gres_out": "GStaticResource static_resource" in code,
+	    "gmarshal": sorted({m for m in RE_GMARSHAL.findall(code)
+	                        if m[0] != "g_cclosure_marshal"}),
 	    "verfall":  version_fallbacks(code),
 	    # From the comments, which is where the banner is. "" for
 	    # everything anybody wrote by hand, which is nearly every file.
@@ -3828,7 +3844,42 @@ def _protocol_places():
 	return out
 
 
-def protocol_rules(root, conf, scans, hdrs, declared):
+def _wlroots_wants(scans, hdrs, pkg):
+	"""{protocol header: a file here} wlroots' installed headers include.
+
+    <wlr/types/wlr_xdg_shell.h> includes "xdg-shell-protocol.h", which
+    wlroots does not install: each compositor's build writes it. labwc and
+    cage never name it themselves (section 719). The .pc files are read
+    only for a tree that includes something of wlroots'.
+    """
+	todo = sorted({(name, rel) for rel, scan in scans.items()
+	               if not rel.startswith(STATE_DIR + os.sep)
+	               for _kind, name, _line in scan.get("incs") or ()
+	               if name.startswith("wlr/")})
+	if not todo:
+		return {}
+	own = {h.replace(os.sep, "/") for h in hdrs}
+	dirs = [os.path.join(pkg.sysroot, inc.lstrip("/"))
+	        if pkg.sysroot and not inc.startswith(pkg.sysroot) else inc
+	        for inc in pkg.by_includedir()]
+	seen, out = set(), {}
+	while todo:
+		name, rel = todo.pop()
+		if name in seen or any(h.endswith("/" + name) for h in own):
+			continue
+		seen.add(name)
+		path = next((p for p in (os.path.join(d, name) for d in dirs)
+		             if os.path.isfile(p)), None)
+		for kind, inner, _line in (scan_source(path).get("incs") or ()
+		                           if path else ()):
+			if inner.startswith("wlr/"):
+				todo.append((inner, rel))
+			elif kind == '"' and inner.endswith("-protocol.h"):
+				out.setdefault(inner, rel)
+	return out
+
+
+def protocol_rules(root, conf, scans, hdrs, declared, pkg):
 	"""Generator rules for the Wayland protocol headers this tree includes.
 
     A Wayland program includes `xdg-shell-client-protocol.h', which no
@@ -3860,6 +3911,12 @@ def protocol_rules(root, conf, scans, hdrs, declared):
 			if (m and base not in have and m["stem"] != "wayland"
 			        and not name.startswith(("/", "../"))):
 				asked.setdefault(m["stem"], {}).setdefault(name, (m["side"], rel))
+	for name, rel in sorted(_wlroots_wants(scans, hdrs, pkg).items()):
+		m = RE_PROTOCOL_HEADER.fullmatch(os.path.basename(name))
+		if m and os.path.basename(name) not in have:
+			# A compositor's side of it, whatever else the tree speaks.
+			server = True
+			asked.setdefault(m["stem"], {})[name] = ("server", rel)
 	if not asked or not (client or server):
 		return {}
 
@@ -4010,6 +4067,213 @@ def protobuf_rules(root, conf, scans, hdrs, declared):
 			dep = os.path.normpath(os.path.join(base, imp))
 			if dep in protos and f"protobuf {imp[:-len('.proto')]}" not in rules:
 				todo.append((dep, base))
+	return rules
+
+
+GLIB_DIR = os.path.join(STATE_DIR, "glib")
+# `resource.h' alone is Windows's.
+RE_RESOURCE_HEADER = re.compile(r"(?:.+[-_]resource|(?:.+[-_])?resources)\.h")
+RE_MARSHAL_LINE = re.compile(r"[A-Z0-9]+[ \t]*:[ \t]*[A-Z0-9]+"
+                             r"(?:[ \t]*,[ \t]*[A-Z0-9]+)*")
+
+
+def _gresource_files(root, rel):
+	"""(paths, files, --sourcedir) of a .gresource.xml, or None.
+
+    The files are named below a directory only the tree's build file says:
+    the XML's own, or one above it. None where the XML does not parse or
+    one of its files is not there, which is one another generator writes.
+    """
+	try:
+		top = ET.parse(os.path.join(root, rel)).getroot()
+	except (ET.ParseError, OSError):
+		return None
+	paths, files = set(), []
+	for res in top.iter("gresource"):
+		prefix = ("/" + (res.get("prefix") or "").strip("/")).rstrip("/")
+		for f in res.iter("file"):
+			name = (f.text or "").strip()
+			if name:
+				files.append(name)
+				paths.add(prefix + "/" + (f.get("alias") or name).lstrip("/"))
+	at = os.path.dirname(rel)
+	while files:
+		if all(os.path.isfile(os.path.join(root, at, f)) for f in files):
+			return paths, [os.path.normpath(os.path.join(at, f))
+			               for f in files], at or "."
+		if not at:
+			break
+		at = os.path.dirname(at)
+	return None
+
+
+def glib_rules(root, conf, cfg, scans, hdrs, declared):
+	"""(rules, resources) for what GLib's own generators write.
+
+    A GTK program keeps its windows in a .gresource.xml and opens them by
+    path, "/org/gnome/Foo/window.ui", as a Qt one opens ":/window.ui". The
+    object behind it registers itself from a constructor, so nothing refers
+    to it: without this the program linked, and stopped at its first window.
+    So a file naming a declared path is a user, and `resources' says so in
+    the shape rcc's plan has. Its header is a missing `*resources.h', and
+    the name its functions begin with is read from the calls (section 719).
+
+    A missing `x-marshal.h' beside an x-marshal.list is glib-genmarshal's
+    in the same way, with the prefix read from the marshallers used.
+
+    Nothing for a header the tree has or a rule of the tree's writes, nor
+    where two resources could be the one a header means.
+    """
+	have = {os.path.basename(h) for h in hdrs}
+	have |= {os.path.basename(o) for r in declared.values()
+	         for o in r.get("outputs", ())}
+	mine = {rel: scan for rel, scan in sorted(scans.items())
+	        if not rel.startswith(STATE_DIR + os.sep)
+	        and not exclude_by_pattern(conf, rel)}
+	missing = {}                # header -> a file including it
+	for rel, scan in mine.items():
+		for _kind, name, _line in scan.get("incs") or ():
+			if (name.endswith(".h") and os.path.basename(name) not in have
+			        and not name.startswith(("/", "../"))
+			        and not toolchain_owns_header(cfg, name)):
+				missing.setdefault(name, rel)
+	rules, resources = {}, []
+
+	def rule(out, source, inputs, command):
+		rules[f"glib {out}"] = {
+		    "inputs": inputs, "outputs": [os.path.join(GLIB_DIR, out)],
+		    "command": command, "inferred": True,
+		    "description": f"{out} from {source}"}
+
+	def tool(name, source, rel):
+		if shutil.which(name):
+			return True
+		warn(f"{rel} uses what {name} writes from {source}, and {name} is "
+		     f"not installed (Debian's libglib2.0-dev-bin)")
+		return False
+
+	told = [p for p in find_ext(root, ".xml") if p.endswith(".gresource.xml")
+	        and not exclude_by_pattern(conf, p)]
+	made = [i for r in declared.values() for i in r.get("inputs", ())]
+	calls = sorted({tuple(c) for scan in mine.values()
+	                if not scan.get("gres_out")
+	                for c in scan.get("gres_fn") or ()})
+	for xml in told:
+		got = _gresource_files(root, xml)
+		if got is None or xml in made:
+			continue
+		paths, files, base = got
+		stem = os.path.basename(xml)[:-len(".gresource.xml")]
+		users = {}
+		for rel, scan in mine.items():
+			for lit in scan.get("gres") or ():
+				head = lit.split("%", 1)[0]
+				if len(head) > 1 and any(p.startswith(head) for p in paths):
+					users[rel] = f'"{lit}"'
+					break
+		names = [n for n in missing
+		         if RE_RESOURCE_HEADER.fullmatch(os.path.basename(n))
+		         and (len(told) == 1
+		              or os.path.basename(n).startswith((stem + "-",
+		                                                 stem + "_"))
+		              or missing[n] in users)]
+		if not users and not names:
+			continue
+		# A release often carries what its own build generated.
+		kept = [rel for rel, scan in mine.items() if scan.get("gres_out")
+		        and (len(told) == 1
+		             or os.path.basename(rel).startswith((stem + "-",
+		                                                  stem + "_")))]
+		if kept:
+			resources += [{"src": xml, "name": stem, "out": k, "users": users}
+			              for k in kept]
+			continue
+		if not tool("glib-compile-resources", xml,
+		            sorted(users)[0] if users else missing[names[0]]):
+			continue
+		# The prefix the program calls by; where there are several
+		# resources, the one called in the files that use this one.
+		mark = calls
+		if len(told) > 1:
+			near = {*users, *(missing[n] for n in names)}
+			mark = {tuple(c) for rel in near
+			        for c in mine[rel].get("gres_fn") or ()}
+		says = {c[0] for c in mark}
+		cname = says.pop() if len(says) == 1 else ""
+		flags = f"--sourcedir={shlex.quote(base)}"
+		if cname:
+			flags += f" --c-name={cname}"
+		if any(c[0] == cname and c[1] != "get" for c in mark):
+			flags += " --manual-register"
+		for how, out in ([("source", stem + "-gresource.c")]
+		                 + [("header", n) for n in names]):
+			rule(out, xml, [xml, *files],
+			     f"glib-compile-resources {flags} --generate-{how} "
+			     f"--target=$out {shlex.quote(xml)}")
+		resources.append({
+		    "src": xml, "name": stem, "users": users,
+		    "out": os.path.join(GLIB_DIR, stem + "-gresource.c")})
+
+	lists = {os.path.basename(p)[:-len(".list")]: p
+	         for p in sorted(find_ext(root, ".list"), reverse=True)
+	         if not exclude_by_pattern(conf, p)}
+	for name, rel in missing.items():
+		source = lists.get(os.path.basename(name)[:-len(".h")])
+		if not source:
+			continue
+		try:
+			with open(os.path.join(root, source), errors="replace") as fh:
+				lines = [x.split("#", 1)[0].strip() for x in fh]
+		except OSError:
+			continue
+		lines = [x for x in lines if x]
+		if not lines or not all(map(RE_MARSHAL_LINE.fullmatch, lines)):
+			continue
+		wanted = {re.sub(r"\s", "", x).replace(":", "__").replace(",", "_")
+		          for x in lines}
+		says = {m[0] for scan in mine.values()
+		        for m in scan.get("gmarshal") or () if m[1] in wanted}
+		# None where the include outlived the calls, as in gcolor3, and any
+		# prefix does.
+		says = says or {re.sub(r"\W", "_", os.path.basename(name)[:-2])}
+		if len(says) != 1 or not tool("glib-genmarshal", source, rel):
+			continue
+		run = f"glib-genmarshal --quiet --prefix={says.pop()} --output=$out"
+		rule(name, source, [source], f"{run} --header $in")
+		rule(name[:-2] + ".c", source, [source],
+		     f"{run} --body --include-header={shlex.quote(name)} $in")
+	return rules, resources
+
+
+DEFAULT_DIR = os.path.join(STATE_DIR, "default")
+
+
+def default_header_rules(root, conf, scans, hdrs, declared):
+	"""A copy of `config.def.h' where a source wants the missing `config.h'.
+
+    dwm, st, dmenu and the programs that follow them ship their settings
+    as config.def.h, and the first build copies it to config.h for the
+    user to edit. The copy goes to the state directory rather than beside
+    it, so that a config.h made later is the user's own and wins.
+    """
+	have = {os.path.basename(o) for r in declared.values()
+	        for o in r.get("outputs", ())}
+	tree, rules = set(hdrs), {}
+	for rel, scan in sorted(scans.items()):
+		if rel.startswith(STATE_DIR + os.sep) or exclude_by_pattern(conf, rel):
+			continue
+		for kind, name, _line in scan.get("incs") or ():
+			if kind != '"' or "/" in name or not name.endswith(".h"):
+				continue
+			want = os.path.join(os.path.dirname(rel), name)
+			source = want[:-len(".h")] + ".def.h"
+			if (source in tree and want not in tree and name not in have
+			        and f"default {name}" not in rules):
+				rules[f"default {name}"] = {
+				    "inputs": [source], "command": "cp $in $out",
+				    "outputs": [os.path.join(DEFAULT_DIR, name)],
+				    "description": f"{name} from {source}",
+				    "inferred": True}
 	return rules
 
 
@@ -10731,7 +10995,10 @@ def _build_file_define(name, root, blame):
 	autoconf = (r"^[ \t]*AC_DEFINE(?:_UNQUOTED)?\([ \t]*\[?"
 	            + re.escape(name) + r"(?!\w)")
 	if name in _AC_INIT_NAMES:
-		autoconf += r"|^[ \t]*AC_INIT\("
+		# With two arguments: before autoconf 2.5 the name and version were
+		# automake's to be told, and `AC_INIT(configure.in)' names a file.
+		autoconf += (r"|^[ \t]*AC_INIT\([^,()]*,"
+		             r"|^[ \t]*AM_INIT_AUTOMAKE\([^,()]*,")
 	template = r"^[ \t]*#[ \t]*(?:undef|\w*define\w*)[ \t]+" + word
 	tests = (
 	    (("CMakeLists.txt", ".cmake"), re.I, cmake),
@@ -12232,6 +12499,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		say()
 		_asked = set()      # undeclared names already looked up
 		_qt5_said = False   # said once a run
+		_major_said = False # and this
 		_std_said = False   # and this
 		_simd_said = set()  # and this, once a file
 		for msg, hit in sorted(groups.items(), key=lambda kv: -len(kv[1])):
@@ -12427,6 +12695,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				     f"the compiler's default: [project] std = \"{_std}\" "
 				     f"in {CONF_FILE}, or @std {_std} in each C++ file of a "
 				     f"tree that has C as well")
+			_majors = {} if _major_said else getattr(
+			    getattr(cfg, "pkg", None), "other_major", {})
+			for _used, _wants in sorted(_majors.items()):
+				if _wants:
+					_major_said = True
+					note(f"this tree's own build asks for {_wants}, which "
+					     f"is not installed; the headers found are "
+					     f"{_used}'s")
 			_by_flags = {}
 			for _u, _e in hit:
 				if (_u.rel in _simd_said
@@ -15374,6 +15650,11 @@ class PkgConfig:
 		self.libdirs = []
 		self._dirs = {}
 		self._by_incdir = None
+		self._claimants = {}        # include dir -> every module naming it
+		# The modules this tree's own build, or an @pkg, asks for.
+		self.asked = frozenset()
+		self.absent = frozenset()   # as those, of ones not installed
+		self.other_major = {}       # module used -> the absent one asked for
 		self._sig = None
 		# Which Qt to answer for when more than one can. Newest first, the
 		# same order and for the same reason find_qt_tool takes the tool in
@@ -15735,7 +16016,8 @@ class PkgConfig:
 		# one must not be read back under another: naming a moc changes what
 		# every Qt header resolves to.
 		key = (sig + "|" + ",".join(self.qt_order) + "|"
-		       + self.incs_sig + "|" + name)
+		       + self.incs_sig + "|" + ",".join(sorted(self.asked))
+		       + "|" + name)
 		if key in store:
 			# Repositioned for the reason `for_module' gives.
 			ent = store.pop(key)
@@ -15771,11 +16053,24 @@ class PkgConfig:
 				# this way.
 				if os.path.isfile(os.path.join(real, name)):
 					hits.append((inc, mod))
-					if not mod.startswith(self.qt_order):
-						break     # only Qt has a major to choose between
+					# Qt has a major to choose between, and so has GTK,
+					# whose two spell every header alike: a tree that
+					# asks for gtk+-3.0 got GTK 2's, first in the alphabet.
+					if not (mod.startswith(self.qt_order) or self.asked):
+						break
 			if hits:
-				inc, mod = _preferred_qt(hits, self.qt_order)
+				inc, mod = hits[0]
+				if mod.startswith(self.qt_order):
+					inc, mod = _preferred_qt(hits, self.qt_order)
+				else:
+					inc, mod = next(
+					    ((i, m) for i, m in hits
+					     if self.asked.intersection(self._claimants[i])),
+					    hits[0])
 				module = _deepest_owner(incdirs, inc, name, mod)
+				if module == mod:
+					module = _named_like(self._claimants.get(inc, ()),
+					                     name) or mod
 		private = []
 		if module is None:
 			module, private = self._qt_private(name)
@@ -15863,6 +16158,8 @@ class PkgConfig:
 					if os.path.realpath(inc) in self.sysincs:
 						continue
 					self._by_incdir.setdefault(inc.rstrip("/"), f[:-3])
+					self._claimants.setdefault(inc.rstrip("/"),
+					                           []).append(f[:-3])
 		return self._by_incdir
 
 
@@ -15966,6 +16263,26 @@ def _deepest_owner(incdirs, inc, name, found_in):
 	return owner
 
 
+def _named_like(mods, name):
+	"""Of the modules naming one include directory, the one `name' is of.
+
+    gdk-3.0 and gtk+-3.0 both name /usr/include/gtk-3.0, and the first in
+    the alphabet does not need ATK, which <gtk/gtk.h> includes: no GTK 3
+    program compiled. The header's own name first, for <cairo-gobject.h>,
+    then the first word of its path, for <gtk/gtk.h>, and of several the
+    shortest, which is the library rather than a part of it. None where no
+    module is named so, and the first in the alphabet stands.
+    """
+	if len(mods) < 2:
+		return None
+	stem = os.path.splitext(os.path.basename(name))[0]
+	if stem in mods:
+		return stem
+	word = os.path.splitext(name.split("/", 1)[0])[0]
+	mine = [m for m in mods if m.startswith(word)]
+	return min(mine, key=lambda m: (len(m), m)) if mine else None
+
+
 def _preferred_qt(hits, order):
 	"""The hit belonging to the Qt this build is for.
 
@@ -16038,6 +16355,56 @@ def paths_behind_header(name, pkg, store, sig, cfg):
 				out.append(list(u))
 	store[key] = out
 	return out
+
+
+def modules_asked_for(root, pkg, declared=()):
+	"""The installed modules an @pkg, or the tree's own build, names.
+
+    `PKG_CHECK_MODULES([GTK], [gtk+-3.0 >= 3.18])' or `dependency('gtk4')':
+    evidence for which of two packages with the same header names is meant,
+    and used for nothing else. Every word of those files that is a module
+    here counts, comments aside; the root's and those one directory down.
+    """
+	have = set()
+	for d in pkg._search_path() if pkg.exe else ():
+		try:
+			have.update(n[:-3] for n in os.listdir(d) if n.endswith(".pc"))
+		except OSError:
+			continue
+	said = set(declared)
+	for name in ("configure.ac", "configure.in", "meson.build", "Makefile",
+	             "CMakeLists.txt", "Makefile.am", "config.mk"):
+		for path in [os.path.join(root, name), *sorted(
+		        glob.glob(os.path.join(glob.escape(root), "*", name)))]:
+			try:
+				with open(path, errors="replace") as fh:
+					text = re.sub(r"^[ \t]*(?:#|dnl\b).*", "", fh.read(),
+					              flags=re.M)
+			except OSError:
+				continue
+			said.update(re.findall(r"[A-Za-z0-9][\w+.-]*\w", text))
+	pkg.absent = frozenset(said - have)
+	return frozenset(said & have)
+
+
+def _absent_major(module, pkg):
+	"""The module this tree's build asks for where `module' is another major.
+
+    viewnior is a GTK 2 program. With GTK 3 alone installed <gtk/gtk.h> is
+    GTK 3's, and what came out was a screen of unknown types that never
+    said which library was missing. Nothing where the tree names a major
+    that is here as well: that one can build with either.
+    """
+	split = re.compile(r"(.*?[a-z+])-?(\d+)(?:\.\d+)*").fullmatch
+	m = split(module)
+	if not m:
+		return None
+	def others(words):
+		got = [(w, split(w)) for w in sorted(words)]
+		return [w for w, x in got if x and x[1] == m[1]]
+	if others(pkg.asked):
+		return None
+	return next((w for w in others(pkg.absent) if split(w)[2] != m[2]), None)
 
 
 def propose_from_headers(units, pkg, store, proj=None, cfg=None):
@@ -16147,6 +16514,8 @@ def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 			if got is None:
 				continue
 			module, mod_cflags, mod_libs = got[0], got[1], got[2]
+			if module not in pkg.other_major:
+				pkg.other_major[module] = _absent_major(module, pkg)
 			# A header the tree's own build writes is not a package's,
 			# whoever has one of that name. mawk's `<config.h>' is
 			# configure's, and valgrind's .pc has -I/usr/include/valgrind,
@@ -16456,7 +16825,7 @@ def preprocessed_headers(cl):
 
 RE_GUARD_POSITIVE = re.compile(
     r"(?<![!\w])defined\s*\(?\s*([A-Z_][A-Z0-9_]*)\b|^ifdef\s+([A-Z_][A-Z0-9_]*)\b"
-    r"|^(?:if|elif)\s+([A-Z_][A-Z0-9_]*)\s*$")
+    r"|^(?:if|elif)\s+([A-Z_][A-Z0-9_]*)\s*(?:$|&&)")
 
 
 def guard_macros(guard):
@@ -16480,7 +16849,9 @@ def guard_macros(guard):
 			continue
 		for m in RE_GUARD_POSITIVE.finditer(part):
 			name = next(g for g in m.groups() if g)
-			if name not in out and not RE_PLATFORM_MACRO.search(name):
+			# __GNUC__ and its kind are the compiler's to define.
+			if (name not in out and not RE_PLATFORM_MACRO.search(name)
+			        and not re.fullmatch(r"__\w+__", name)):
 				out.append(name)
 	return out
 
@@ -19109,13 +19480,27 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	conf.inferred_rules = protocol_rules(
 	    root, conf, {r: scans[r] for r in _compiled
 	                 + [h for h in hdrs if h in scans]},
-	    hdrs, _declared)
+	    hdrs, _declared, pkg)
 	conf.inferred_rules.update(translation_rules(root, conf, _declared))
 	conf.inferred_rules.update(protobuf_rules(
 	    root, conf, {r: scans[r] for r in _compiled
 	                 + [h for h in hdrs if h in scans]},
 	    hdrs, _declared))
+	_glib, glib_jobs = glib_rules(
+	    root, conf, cfg, {r: scans[r] for r in _compiled
+	                 + [h for h in hdrs if h in scans]},
+	    hdrs, _declared)
+	conf.inferred_rules.update(_glib)
+	_defaults = default_header_rules(
+	    root, conf, {r: scans[r] for r in _compiled
+	                 + [h for h in hdrs if h in scans]},
+	    hdrs, _declared)
+	conf.inferred_rules.update(_defaults)
 	if not args.dry_run:
+		prune_generated(root, DEFAULT_DIR,
+		                [o for r in _defaults.values() for o in r["outputs"]])
+		prune_generated(root, GLIB_DIR,
+		                [o for r in _glib.values() for o in r["outputs"]])
 		prune_generated(root, PROTOBUF_DIR,
 		                [o for r in conf.inferred_rules.values()
 		                 for o in r["outputs"]])
@@ -20927,6 +21312,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# unbuilt, since yylex arrives through a macro that the definition-scanning
 	# widening filter cannot see.
 	candidates |= {g for g in generated if g in proj.src_set}
+	# And a GResource the release ships ready-made, for the same reason as
+	# one written here: its object registers itself, so nothing names it.
+	candidates |= {j["out"] for j in glib_jobs if j["out"] in proj.src_set}
 	# A resource too, and for the same reason as moc output below: nothing
 	# refers to it, so nothing else would compile it.
 	candidates |= {r for r in proj.src_set if r.endswith(".rc")}
@@ -21748,6 +22136,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	if not args.no_libs:
 		every_unit = [units.get(rel) or Unit(rel, root, objdir, scans[rel])
 		              for rel in srcs if rel not in crate_members]
+		pkg.asked = modules_asked_for(root, pkg, {
+		    spec.split()[0] for said in
+		    [*(t.declared_pkgs for t in wanted),
+		     *(u.ann.items("pkg") for u in every_unit)]
+		    for spec in said if spec.strip()})
 		pkg_cflags, tree_proposed = propose_from_headers(every_unit, pkg, hdr_store,
 		                                     proj, cfg)
 		incflags = base_incflags + [f for f in pkg_cflags
@@ -22549,7 +22942,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				chosen = [units[r] for r in t.members if r in units]
 				owned = companions(t.members,
 				                   proj.reachable_headers(t.members),
-				                   moc_jobs, qrc_jobs)
+				                   moc_jobs, qrc_jobs + glib_jobs)
 				chosen += [units[o] for o in sorted(owned)
 				           if o in units and units[o] not in chosen]
 				closures[t] = close_over_library(chosen, units[t.rel])
@@ -22596,7 +22989,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				# nothing in the tree, so it cannot widen anything.
 				have = {u.rel for u in closures[t].link}
 				add = {}
-				for job in qrc_jobs:
+				for job in qrc_jobs + glib_jobs:
 					if job["out"] in have or job["out"] not in units:
 						continue
 					for who, why in job["users"].items():
@@ -24950,6 +25343,27 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			     "something that was never generated: a code generator "
 			     "that has not run leaves exactly this, a name with no "
 			     "definition anywhere")
+			for _g in (find_ext(root, ".l") + find_ext(root, ".y")
+			           + find_ext(root, ".ll") + find_ext(root, ".yy")):
+				if exclude_by_pattern(conf, _g):
+					continue
+				try:
+					with open(os.path.join(root, _g), errors="replace") as fh:
+						_said = set(re.findall(r"\w+", fh.read()))
+				except OSError:
+					continue
+				_by = "flex" if _g.endswith(("l", "ll")) else "bison"
+				_hit = sorted(set(unprovided) & (
+				    _said | {"yylex" if _by == "flex" else "yyparse"}))
+				if _hit:
+					_c = os.path.splitext(_g)[0] + (
+					    ".cc" if _g.endswith(("ll", "yy")) else ".c")
+					note(f"{_g} has {', '.join(capped(_hit, 3)[0])}, and "
+					     f"{_by} writes C from it: a [generate] rule in "
+					     f"{CONF_FILE} runs it, with command = \"{_by}"
+					     + (" -d" if _by == "bison" else "")
+					     + f" -o $out $in\", inputs = [\"{_g}\"], "
+					       f"outputs = [\"{_c}\"]")
 			linker_provided_aside(target_ident)
 		elif blamed_broken:
 			# Same shape as the .moc ending below it: name the cause that
@@ -25062,7 +25476,8 @@ def _sub_stamp(path):
 # something an ejected build depends on.
 EJECT_GENDIRS = ((MOC_DIR, "moc"), (UI_DIR, "ui"), (QRC_DIR, "qrc"),
                  (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"),
-                 (PROTOBUF_DIR, "protobuf"))
+                 (PROTOBUF_DIR, "protobuf"), (GLIB_DIR, "glib"),
+                 (DEFAULT_DIR, "default"))
 
 
 def _ejected_rule(rule):
