@@ -49791,6 +49791,286 @@ def what_a_meson_program_wants_is_found_where_meson_says_it(t):
 	      f"a guarded header is named before the macro that works: {out}")
 
 
+@case
+def a_template_further_into_the_tree_is_found(t):
+	"""A header configured from a template neither at the root nor beside
+	the file that wants it: Catch2's src/catch2/, ccache's cmake/, exiv2's
+	configure_file() in cmake/*.cmake, cppunit's AX_PREFIX_CONFIG_H and
+	srecord's own library directory. Each was said to be a package's."""
+	names = {"a": "lib/user_config.hpp", "b": "bconf.h", "c": "x_conf.h",
+	         "e": "pre/config-auto.h", "g": "own/config.h", "d": "dconf.h"}
+	for f, inc in names.items():
+		t.write(f"src/{f}.c", f"#include <{inc}>\n"
+		        "int main(void) { return 0; }\n")
+	t.write("deep/lib/user_config.hpp.in", "#cmakedefine A\n")
+	t.write("cmake/bconf.h.in", "#cmakedefine A\n")
+	t.write("cmake/gen.cmake", "configure_file(cmake/config.h.cmake "
+	        "${CMAKE_BINARY_DIR}/x_conf.h @ONLY)\n")
+	t.write("configure.ac", "AX_PREFIX_CONFIG_H([include/pre/config-auto.h])\n")
+	t.write("own/config.h.in", "#undef A\n")
+	# Two levels down for a bare name is as likely another project's.
+	t.write("dep/z/dconf.h.in", "#undef A\n")
+	r = t.fmake("-v")
+	out = r.stdout + r.stderr
+	for said in ("deep/lib/user_config.hpp.in is its template",
+	             "cmake/bconf.h.in is its template",
+	             "cmake/gen.cmake:1 writes it", "configure.ac:1 writes it",
+	             "own/config.h.in is its template"):
+		check(said in out, f"{said!r} is not said: {out}")
+	check("dep/z/dconf.h.in" not in out,
+	      f"a vendored project's template is taken for ours: {out}")
+
+
+@case
+def a_platform_after_a_hyphen_is_a_platform(t):
+	"""ninja's subprocess-win32.cc and tmux's osdep-darwin.c, and BLAKE3's
+	assembly, whose names put the toolchain after the system. Taken for
+	portable, each defined the name a second time."""
+	t.write("a.c", "int get_name(void); int fast(void);\n"
+	        "int main(void) { return get_name() + fast(); }\n")
+	t.write("osdep-linux.c", "int get_name(void) { return 0; }\n")
+	for n in ("openbsd", "win32"):
+		t.write(f"osdep-{n}.c", "int get_name(void) { return 1; }\n")
+	t.write("fast_unix.c", "int fast(void) { return 0; }\n")
+	t.write("fast_windows_gnu.c", "int fast(void) { return 1; }\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+	check(t.run("a").returncode == 0, "another system's file was linked")
+
+
+@case
+def another_systems_config_h_does_not_answer_ours(t):
+	"""vbindiff has config.h.in at its root and a win32/config.h written by
+	hand, so before configure the one config.h there is Windows's. The
+	build stopped on <windows.h>, with advice to install it."""
+	main = '#include "config.h"\nint main(void) { return RET; }\n'
+	t.write("a.c", main)
+	t.write("config.h.in", "#undef VERSION\n")
+	t.write("win32/config.h", "#include <windows.h>\n#define RET 0\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("config.h.in is its template" in out and "windows.h" not in out,
+	      f"Windows's config.h answered: {out}")
+	# configure run in a directory of its own: that one is the answer.
+	os.unlink(os.path.join(t.dir, "win32/config.h"))
+	t.write("out/config.h", "#define RET 0\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"out/config.h is not used: {r.stdout}{r.stderr}")
+	# And with no template, the one header in the tree still is.
+	os.unlink(os.path.join(t.dir, "out/config.h"))
+	os.unlink(os.path.join(t.dir, "config.h.in"))
+	t.write("win32/config.h", "#define RET 0\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"the only config.h is not used: {r.stdout}{r.stderr}")
+
+
+@case
+def an_installed_header_brings_its_own_packages_directory(t):
+	"""<X11/Xft/Xft.h> is on the compiler's own path and includes
+	<ft2build.h>, which is not. cwm failed on a file it never names, with
+	advice to install a package that is installed."""
+	if (not os.path.isfile("/usr/include/X11/Xft/Xft.h")
+	        or subprocess.run(["pkg-config", "--exists", "xft"]).returncode):
+		raise Skip("no libxft-dev")
+	t.write("a.c", "#include <X11/Xft/Xft.h>\n"
+	        'int main(void) { return XftInit("") == 0; }\n')
+	r = t.fmake()
+	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+
+
+@case
+def an_ejected_pc_file_follows_the_install(t):
+	"""Three faults in one file. make-fragment wrote a .pc with no prefix,
+	libdir or includedir, asking for $(FM_PREFIX), which nothing sets.
+	ninja's ignored LIBDIR, which its install rule reads. And each second
+	build wrote the .pc again."""
+	t.write("q.c", "/** @kind static\n * @version 1.0\n * @headers q.h */\n"
+	        '#include "q.h"\nint q(void) { return 1; }\n')
+	t.write("q.h", "int q(void);\n")
+	made = {}
+	for kind, name in (("make-fragment", "c.mk"), ("make", "own.mk"),
+	                   ("ninja", "build.ninja")):
+		r = t.fmake("--eject", kind)
+		check(r.returncode == 0, f"--eject {kind}: {r.stderr}")
+		made[kind] = r.stdout
+		t.write(name, r.stdout)
+	t.write("Makefile", "all: fmake-all\ninclude c.mk\n")
+	t.write("GNUmakefile", "include own.mk\n")
+	pc = os.path.join(t.dir, "q.pc")
+
+	def go(cmd, **env):
+		r = subprocess.run(cmd, cwd=t.dir, capture_output=True, text=True,
+		                   env={**os.environ, **env}, timeout=100)
+		check(r.returncode == 0, f"{cmd}: {r.stdout}{r.stderr}")
+
+	dest = os.path.join(t.dir, "s")
+	where = {"PREFIX": "/opt", "LIBDIR": "/opt/lib/t", "DESTDIR": dest}
+	words = [f"{k}={v}" for k, v in where.items()]
+	runs = [("fragment", ["make", "-f", "Makefile", "fmake-install", *words],
+	         {}, None),
+	        ("make", ["make", "install", *words], {}, ["make"])]
+	if shutil.which("ninja"):
+		runs.append(("ninja", ["ninja", "install"], where, ["ninja"]))
+	for name, install, env, build in runs:
+		if build:
+			go(build)
+			first = os.stat(pc)
+			go(build)
+			check(os.stat(pc)[:2] + (os.stat(pc).st_mtime_ns,)
+			      == first[:2] + (first.st_mtime_ns,),
+			      f"a second {name} wrote q.pc again")
+		shutil.rmtree(dest, ignore_errors=True)
+		go(install, **env)
+		found = [os.path.join(d, f) for d, _s, fs in os.walk(dest)
+		         for f in fs if f == "q.pc"]
+		check(len(found) == 1, f"{name}: installed {found}")
+		with open(found[0]) as fh:
+			lines = fh.read().split("\n")
+		for want in ("prefix=/opt", "libdir=${prefix}/lib/t",
+		             "includedir=${prefix}/include"):
+			got = [l.replace("/opt/lib/t", "${prefix}/lib/t") for l in lines]
+			check(want in got, f"{name}: no {want} in {lines}")
+
+
+@case
+def an_ejected_test_finds_a_program_where_it_is(t):
+	"""$bin(NAME) was ./NAME whatever -o and test-cwd said, so an ejected
+	test was handed the path of a program that was not there."""
+	t.write("greet.c", "int main(void) { return 0; }\n")
+	t.write("tests/t_test.c", "#include <stdlib.h>\n#include <unistd.h>\n"
+	        'int main(void) { return access(getenv("G"), X_OK) ? 6 : 0; }\n')
+	tools = ["make"] + (["ninja"] if shutil.which("ninja") else [])
+	for where, out in (("", "out"), ("tests", ""), ("tests", "out"),
+	                   ("tests", os.path.join(t.dir, "abs"))):
+		t.write("fmake.toml", "[target.t_test]\n"
+		        'test-env = ["G=$bin(greet)"]\n'
+		        + (f'test-cwd = "{where}"\n' if where else ""))
+		for tool in tools:
+			r = t.fmake(*(["-o", out] if out else []), "--eject", tool)
+			check(r.returncode == 0, f"--eject {tool}: {r.stderr}")
+			t.write("Makefile" if tool == "make" else "build.ninja", r.stdout)
+			if os.path.exists(os.path.join(t.dir, "greet")):
+				os.unlink(os.path.join(t.dir, "greet"))
+			r = subprocess.run([tool, "test"], cwd=t.dir, text=True,
+			                   capture_output=True, timeout=100)
+			check(r.returncode == 0, f"{tool} test, cwd {where!r}, "
+			      f"-o {out!r}: {r.stdout}{r.stderr}")
+			check(not out or not os.path.exists(os.path.join(t.dir, "greet")),
+			      f"{tool} put greet in the root with -o {out!r}")
+
+
+@case
+def an_ejected_build_does_not_share_a_name_with_its_rules(t):
+	"""A tree with install.c got a Makefile where `install' was the program
+	and the install rule, so a bare make installed. test.c beside a test
+	directory made ninja refuse the file and make drop the tests."""
+	t.write("tests/t_test.c", "int main(void) { return 0; }\n")
+	for name in ("install", "test", "build"):
+		t.write(f"{name}.c", "int main(void) { return 0; }\n")
+		for kind in ("make", "ninja"):
+			r = t.fmake("--eject", kind)
+			check(r.returncode != 0 and name in r.stderr
+			      and "-o DIR" in r.stderr,
+			      f"{kind} took a program called {name}: {r.stderr}")
+		if name != "test":
+			os.unlink(os.path.join(t.dir, f"{name}.c"))
+			continue
+		r = t.fmake()
+		out = r.stdout + r.stderr
+		check("`fmake test` builds and runs them" not in out
+		      and "builds the program test" in out,
+		      f"fmake test is said to run tests, and builds test.c: {out}")
+		os.unlink(os.path.join(t.dir, "test.c"))
+	t.write("install.c", "int main(void) { return 0; }\n")
+	r = t.fmake("-o", "out", "--eject", "make")
+	check(r.returncode == 0, f"the remedy is refused: {r.stderr}")
+	t.write("Makefile", r.stdout)
+	r = subprocess.run(["make"], cwd=t.dir, capture_output=True, text=True,
+	                   timeout=100)
+	check(r.returncode == 0
+	      and os.path.isfile(os.path.join(t.dir, "out/install")),
+	      f"the remedy does not build: {r.stdout}{r.stderr}")
+
+
+@case
+def intrinsics_are_answered_with_the_flag_they_need(t):
+	"""A codec keeps its AVX2 routines in a file of their own, and its build
+	gives that file -mavx2. Without it every intrinsic is an error naming
+	no flag. What is said is tried first, so it is enough."""
+	if platform.machine() not in ("x86_64", "AMD64"):
+		raise Skip("x86 intrinsics")
+	t.write("main.c", "int f(const int *p);\n"
+	        "int main(void) { int a[8] = {0}; return f(a); }\n")
+	body = ("#include <immintrin.h>\nint f(const int *p)\n{\n"
+	        "\t__m256i v = _mm256_loadu_si256((const __m256i *)p);\n"
+	        "\tv = _mm256_add_epi32(v, v);\n"
+	        "\treturn _mm256_extract_epi32(v, 0);\n}\n")
+	t.write("f_avx2.c", body)
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	m = re.search(r"@cflags (-m\S+(?: -m\S+)*) in that file", out)
+	check(m, f"no flag is named: {out}")
+	t.write("f_avx2.c", f"//! @cflags {m.group(1)}\n" + body)
+	r = t.fmake()
+	check(r.returncode == 0, f"{m.group(1)} is not enough: "
+	      f"{r.stdout}{r.stderr}")
+
+
+@case
+def a_rust_program_not_called_main_rs_is_explained(t):
+	"""fmake builds no hello.rs, by design, and said only that no target
+	could be built; --run said the file defines no main(), which it does."""
+	t.write("hello.rs", 'fn main() {\n\tprintln!("a");\n}\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("hello/main.rs" in out, f"nothing says why: {out}")
+	r = t.fmake("--run", os.path.join(t.dir, "hello.rs"))
+	out = r.stdout + r.stderr
+	check("defines no main()" not in out and "hello/main.rs" in out,
+	      f"--run denies the main(): {out}")
+
+
+@case
+def a_module_may_be_in_a_program_and_its_library(t):
+	"""`mod util;' in both main.rs and lib.rs is what Cargo builds: two
+	copies that never meet. fmake refused it as ambiguous, which two
+	libraries sharing a file still are."""
+	if not shutil.which("rustc"):
+		raise Skip("no rustc")
+	t.write("src/util.rs", "pub fn u() -> i32 {\n\t3\n}\n")
+	t.write("src/lib.rs", "mod util;\npub fn x() -> i32 {\n\tutil::u()\n}\n")
+	t.write("src/main.rs", "mod util;\nfn main() {\n"
+	        "\tstd::process::exit(util::u() - 3);\n}\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+	shutil.rmtree(os.path.join(t.dir, "src"))
+	t.write("s.rs", "pub fn u() {}\n")
+	for c in "ab":
+		t.write(f"{c}/lib.rs", '#[path = "../s.rs"] mod s;\n')
+	r = t.fmake()
+	check("more than one crate" in r.stdout + r.stderr,
+	      f"two libraries share a file unnoticed: {r.stdout}{r.stderr}")
+
+
+@case
+def a_rust_program_wanting_c_from_its_tree_is_told(t):
+	"""rustc links a Rust program and fmake gives it no C. The build ended
+	on advice about --force-link, which does not help, and rustc's objects
+	were left at the tree's root."""
+	if not shutil.which("rustc"):
+		raise Skip("no rustc")
+	t.write("src/main.rs", 'extern "C" {\n\tfn add_two(a: i32) -> i32;\n}\n'
+	        "fn main() {\n\tprintln!(\"{}\", unsafe { add_two(1) });\n}\n")
+	t.write("csrc/add.c", "int add_two(int a) { return a + 2; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("add_two is defined in csrc/add.c" in out,
+	      f"the C that defines it is not named: {out}")
+	left = [f for f in os.listdir(t.dir) if f.endswith(".rcgu.o")]
+	check(not left, f"rustc's objects are left in the tree: {left}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

@@ -767,6 +767,7 @@ that had been green about nothing for five commits ·
 [715. A first build reads less of the libraries](#715-a-first-build-reads-less-of-the-libraries)
 [716. The tests that built are run](#716-the-tests-that-built-are-run)
 [717. What a daemon's and a terminal's tree say of themselves](#717-what-a-daemons-and-a-terminals-tree-say-of-themselves)
+[718. Names that say more than one thing](#718-names-that-say-more-than-one-thing)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52419,6 +52420,7 @@ installs what its Debian source builds with, and a bare fmake builds it. A
 program with a dozen libraries takes a minute or two and leaves nothing.
 
 Cases `an_unused_module_interface_does_not_swallow_the_library`,
+`a_template_further_into_the_tree_is_found`,
 `a_version_file_of_ref_names_is_not_a_version`,
 `a_header_the_tree_configures_is_not_a_packages`,
 `a_missing_header_is_answered_after_another_error`,
@@ -52426,3 +52428,50 @@ Cases `an_unused_module_interface_does_not_swallow_the_library`,
 `one_macro_opens_a_config_h_and_is_what_is_asked_for`,
 `a_define_the_build_fixes_is_given_with_its_value` and
 `what_a_meson_program_wants_is_found_where_meson_says_it`.
+
+## 718. Names that say more than one thing
+
+From released C++ programs, trees that mix Rust and C, and the ejected
+builds of both. Eleven faults, most of them one name read two ways.
+
+- **A platform after a hyphen.** ninja's `subprocess-win32.cc` and tmux's
+  `osdep-darwin.c` were portable to fmake, which split a name at underscores
+  only, and so was BLAKE3's `_windows_gnu.S`, with the toolchain after the
+  system. Each defined a second copy of what the right file has.
+- **Another system's `config.h`.** vbindiff has a template at its root and
+  a `win32/config.h` written by hand, which was the only one of that name.
+  Such a copy is declined where the tree has a template of its own for the
+  header, and is still the answer where it has none.
+- **An installed header's own includes.** `<X11/Xft/Xft.h>` is found with no
+  flag and includes `<ft2build.h>`, which is not. What a header on the
+  compiler's path includes unconditionally is looked up one level down.
+- **A program named as a rule of the ejected build.** `install.c` made
+  `install` both the program and the rule, so a bare `make` installed;
+  `test.c` beside a test directory made ninja refuse the file. Refused with
+  the way out, `-o DIR`. And a bare build said `fmake test` runs the tests,
+  where it builds `test.c`.
+- **`$bin(NAME)` in an ejected test** was `./NAME` whatever `-o` and
+  test-cwd said.
+- **An ejected `.pc`**: make-fragment's had no prefix at all, ninja's
+  ignored LIBDIR, and every second build wrote it again.
+- **`mod util;` in main.rs and lib.rs both** was refused as ambiguous. It is
+  what Cargo builds, two copies that never meet. Two libraries sharing a
+  file still are.
+- **Rust programs fmake does not build are explained**: one that is not
+  called main.rs, one in `src/bin/`, and one that calls C from its own tree,
+  which rustc links without it.
+- **Intrinsics.** A file using AVX2 without `-mavx2` failed with an error
+  naming no flag. The feature is read out of the compiler's own header, the
+  flags are tried on the file, and `@cflags` for that file is what is said.
+  Not added unasked: the program would then need the processor it names.
+
+Cases `a_platform_after_a_hyphen_is_a_platform`,
+`another_systems_config_h_does_not_answer_ours`,
+`an_installed_header_brings_its_own_packages_directory`,
+`an_ejected_pc_file_follows_the_install`,
+`an_ejected_test_finds_a_program_where_it_is`,
+`an_ejected_build_does_not_share_a_name_with_its_rules`,
+`intrinsics_are_answered_with_the_flag_they_need`,
+`a_rust_program_not_called_main_rs_is_explained`,
+`a_module_may_be_in_a_program_and_its_library` and
+`a_rust_program_wanting_c_from_its_tree_is_told`.

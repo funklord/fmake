@@ -218,7 +218,7 @@ supply the `-I` flags, symbols decide the `-l` flags, and a header whose
 library nothing calls is reported and not linked.
 
 **A file named for a platform is built only on it.** `view_android.cpp`,
-`net_win32.c`, `blit_aarch64.c` — the files a build system would have put
+`net_win32.c`, `osdep-darwin.c`, `blit_aarch64.c` — the files a build system would have put
 inside an `if(ANDROID)` and which carry no self-guard because the build
 system was what excluded them. The suffix is read only when it cannot mean
 anything else: `_win32` yes, `_win` no, because that could be a window;

@@ -6548,6 +6548,9 @@ PLATFORM_SUFFIXES = {
     "darwin": ("os", "darwin"), "macos": ("os", "darwin"),
     "windows": ("os", "windows"), "win32": ("os", "windows"),
     "win64": ("os", "windows"),
+    # With the toolchain after it, as BLAKE3 names its assembly:
+    # blake3_avx2_x86-64_windows_gnu.S beside ..._unix.S.
+    "windows_gnu": ("os", "windows"), "windows_msvc": ("os", "windows"),
     "freebsd": ("os", "freebsd"), "openbsd": ("os", "openbsd"),
     "netbsd": ("os", "netbsd"), "solaris": ("os", "solaris"),
     "android": ("os", "android"), "ios": ("os", "ios"),
@@ -6608,13 +6611,15 @@ def filename_platform(rel):
 	"""(kind, value, word) the file's name claims, or None."""
 	stem = os.path.splitext(os.path.basename(rel))[0].lower()
 	for word in _PLATFORM_ORDER:
-		if stem.endswith("_" + word):
+		# A hyphen as well: ninja's subprocess-win32.cc, tmux's
+		# osdep-darwin.c.
+		if stem.endswith(("_" + word, "-" + word)):
 			kind, value = PLATFORM_SUFFIXES[word]
 			return kind, value, word
 	for word in _PLATFORM_ORDER:
 		if word in PLATFORM_PREFIX_UNSAFE:
 			continue
-		if stem.startswith(word + "_"):
+		if stem.startswith((word + "_", word + "-")):
 			kind, value = PLATFORM_SUFFIXES[word]
 			return kind, value, word
 	return None
@@ -7587,7 +7592,33 @@ def cargo_target_dir(rel):
 	parts = rel.replace(os.sep, "/").split("/")
 	if len(parts) >= 2 and parts[-2] in CARGO_TARGET_DIRS:
 		return parts[-2]
+	# `src/bin/' and not any `bin/': that is where Cargo keeps a second
+	# program, and it is the one of the four a program's tree is likely
+	# to hold.
+	if len(parts) >= 3 and parts[-3:-1] == ["src", "bin"]:
+		return "src/bin"
 	return None
+
+
+def rootless_programs(orphans, scans):
+	"""What to say of the .rs files that hold a main() and root no crate.
+
+    Empty where there are none. A tree of nothing else builds nothing, and
+    `no target could be built' over a directory holding `hello.rs' reads as
+    though fmake had not seen it.
+    """
+	progs = [r for r in orphans if scans[r].get("has_main")]
+	if not progs:
+		return ""
+	shown, rest = capped(progs, 4)
+	first = progs[0].replace(os.sep, "/")
+	stem = os.path.splitext(first)[0]
+	return (f"{', '.join(shown)}"
+	        + (f" and {rest} more" if rest else "")
+	        + f" {'has' if len(progs) == 1 else 'have'} a main(), and only "
+	        f"{' or '.join(sorted(CRATE_ROOTS))} roots a crate here.\n"
+	        f"    A Rust program is a main.rs in a directory of its name: "
+	        f"{stem}/main.rs for {first}")
 
 
 def crate_plan(root, srcs, scans):
@@ -7638,15 +7669,22 @@ def crate_plan(root, srcs, scans):
 		if r in drawn:
 			del crates[r]
 
-	owner, shared = {}, {}
+	owner, lib_owner, shared = {}, {}, {}
 	for r, ms in crates.items():
+		is_program = scans[r].get("has_main")
 		for m in ms:
-			if m in owner and m != r:
-				shared.setdefault(m, [owner[m]]).append(r)
 			owner.setdefault(m, r)
-	# Two crates holding one file is section 3's ambiguity in another
-	# language: nothing in the tree says which crate the file belongs to,
-	# and compiling it into both duplicates every symbol it defines.
+			if is_program or m == r:
+				continue
+			if m in lib_owner:
+				shared.setdefault(m, [lib_owner[m]]).append(r)
+			lib_owner.setdefault(m, r)
+	# Two library crates holding one file is section 3's ambiguity in
+	# another language: nothing in the tree says which crate the file
+	# belongs to, and a link that takes both archives has every symbol it
+	# defines twice. A program is not in the question. rustc links it from
+	# its own crate and std alone, so a `mod util;' in both main.rs and
+	# lib.rs, which Cargo builds, is two copies that never meet.
 	for m in sorted(shared):
 		die(f"{m} is a module of more than one crate: "
 		    f"{', '.join(sorted(shared[m]))}\n"
@@ -7701,10 +7739,31 @@ wordexp.h
 """.split())
 
 
+# A directory that keeps one system's copy of something: vbindiff's
+# win32/config.h, libusb's msvc/ and Xcode/. Wider than PLATFORM_SUFFIXES,
+# since `win' and `mac' can mean other things, and safe only where it is
+# asked beside a second piece of evidence, as `_find_header' does.
+SYSTEM_DIRS = (
+    ("windows", re.compile(r"(?i)^(?:win(?:32|64|dows|nt|ce)?|mingw\w*"
+                           r"|msvc\w*|vc\d*|vs\d*|visual\w*)$")),
+    ("darwin", re.compile(r"(?i)^(?:mac(?:os)?x?|osx|xcode|darwin)$")),
+    ("android", re.compile(r"(?i)^android$")),
+    (None, re.compile(r"(?i)^(?:ms-?dos|djgpp|os2|amiga\w*|beos|vms)$")),
+)
+
+
+def other_system_dir(rel, target_os):
+	"""Whether a path goes through a directory for another system."""
+	return any(name != target_os and pat.match(part)
+	           for part in os.path.dirname(rel).split(os.sep)
+	           for name, pat in SYSTEM_DIRS)
+
+
 class Project:
 	def __init__(self, root, srcs, hdrs, scans, owns=None, excluded=None,
-	             external=(), vendored=()):
+	             external=(), vendored=(), target_os=None):
 		self.root  = root
+		self.target_os = target_os or host_os()
 		# The checkouts of other projects in this tree, `vendored_dirs'.
 		# Read only to break a tie: of several headers that fit, the one
 		# in the includer's own checkout wins (section 652).
@@ -7944,6 +8003,19 @@ class Project:
 			if (not honoured and self.vendored
 			        and in_vendor(matches[0], self.vendored)
 			        != in_vendor(from_rel, self.vendored)):
+				return None
+			# Nor another system's copy of a header this tree makes from
+			# a template. vbindiff has config.h.in at its root and a
+			# win32/config.h written by hand, so before configure has run
+			# the one config.h is Windows's: the build stopped on
+			# <windows.h>, with advice to install it, where the answer is
+			# to make config.h.
+			if (other_system_dir(matches[0], self.target_os)
+			        and not other_system_dir(from_rel, self.target_os)
+			        and any(os.path.isfile(os.path.join(
+			                    self.root, d, os.path.basename(inc_name) + ext))
+			                for d in ("", base)
+			                for ext in (".in", ".cmake"))):
 				return None
 			self._note_incdir(self.incdir_for(matches[0], inc_name),
 			                  inc_name, from_rel)
@@ -10942,7 +11014,9 @@ def _tree_build_writes(name, root, blame):
 		 r"output\s*:\s*(?:\[[^\]]*)?['\"]" + word + r"['\"]"),
 		# A checkout carries no `config.h.in': autoheader makes that too.
 		(("configure.ac", "configure.in"), re.M,
-		 r"^[ \t]*A[CM]_CONFIG_HEADERS?\([^)]*(?<![\w.-])" + word
+		 # AX_PREFIX_CONFIG_H writes a second one: cppunit/config-auto.h.
+		 r"^[ \t]*A(?:[CM]_CONFIG_HEADERS?|X_PREFIX_CONFIG_H)"
+		 r"\([^)]*(?<![\w.-])" + word
 		 + r"(?![\w-])"),
 	)
 	# The root's, then one nearer the file that wanted it: wl-clipboard's
@@ -11459,6 +11533,79 @@ def _declared_with_gnu_source(msg, u, cfg, incflags):
 	if name in still or "fatal error" in r.stderr:
 		return None
 	return name
+
+
+# An intrinsic the compiler has and will not use in this file, as gcc says it
+# -- where the header defines it -- and as clang does, which names the feature.
+RE_GCC_NO_TARGET = re.compile(
+    r"^(/\S.*?intrin\.h):(\d+):\d+: error: inlining failed in call to .*"
+    r"target specific option mismatch", re.M)
+RE_CLANG_NO_TARGET = re.compile(
+    r"always_inline function \S+ requires target feature '([^']+)'")
+RE_PRAGMA_TARGET = re.compile(
+    r'^[ \t]*#[ \t]*pragma[ \t]+GCC[ \t]+target[ \t]*\([ \t]*"([^"]+)"',
+    re.M)
+
+
+def _intrinsic_features(err):
+	"""The processor features the intrinsics in one compile's errors need.
+
+    gcc's error says neither the feature nor the flag. It gives the line of
+    its own header the intrinsic stands at, and the header's nearest
+    `#pragma GCC target' above that line is the condition gcc just applied.
+    """
+	out = set()
+	for path, line in set(RE_GCC_NO_TARGET.findall(err)):
+		try:
+			with open(path, errors="replace") as fh:
+				above = fh.read().split("\n")[:int(line)]
+		except OSError:
+			continue
+		said = RE_PRAGMA_TARGET.findall("\n".join(above))
+		if said:
+			out.update(w.strip() for w in said[-1].split(","))
+	for said in RE_CLANG_NO_TARGET.findall(err):
+		out.update(w.strip() for w in re.split(r"[,|]", said))
+	# Another way of saying avx512f, and gcc's alone: the flag is deprecated.
+	out.discard("evex512")
+	return {w for w in out if re.fullmatch(r"[a-z0-9][a-z0-9._-]*", w)}
+
+
+def _wants_target_flags(err, u, cfg, incflags):
+	"""The -m flags this file's intrinsics need, or None.
+
+    A codec keeps its AVX2 routines in a file of their own, foo_avx2.c, and
+    its build gives that file -mavx2 and no other. Without it every
+    intrinsic is an error that names no flag. The flags are read out of the
+    errors and then tried on the file, so what is offered compiles; an
+    error may stop short of a second feature, hence the rounds.
+    """
+	want = _intrinsic_features(err)
+	if not want or u.lang.unit == "crate":
+		return None
+	cmd, skip = [], False
+	for word in compile_cmd(u, cfg, incflags):
+		if skip or word in ("-o", "-MF"):
+			skip = not skip
+		elif word not in ("-c", "-MD", "-MMD"):
+			cmd.append(word)
+	for _round in range(3):
+		flags = [f"-m{w}" for w in sorted(want)]
+		try:
+			# Not -fsyntax-only: inlining is what fails, and that is
+			# past the syntax.
+			r = subprocess.run([*cmd, *flags, "-S", "-o", os.devnull],
+			                   capture_output=True, text=True,
+			                   errors="replace", timeout=120)
+		except (OSError, subprocess.SubprocessError):
+			return None
+		if r.returncode == 0:
+			return flags
+		more = _intrinsic_features(r.stderr) - want
+		if not more:
+			return None
+		want |= more
+	return None
 
 
 RE_DIAG_AT = re.compile(r"^(\S.*?):(\d+):(?:\d+:)? (?:fatal )?"
@@ -12076,6 +12223,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		_asked = set()      # undeclared names already looked up
 		_qt5_said = False   # said once a run
 		_std_said = False   # and this
+		_simd_said = set()  # and this, once a file
 		for msg, hit in sorted(groups.items(), key=lambda kv: -len(kv[1])):
 			first_unit, first_err = hit[0]
 			warn(f"{msg}" if msg else "compilation failed")
@@ -12269,6 +12417,26 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				     f"the compiler's default: [project] std = \"{_std}\" "
 				     f"in {CONF_FILE}, or @std {_std} in each C++ file of a "
 				     f"tree that has C as well")
+			_by_flags = {}
+			for _u, _e in hit:
+				if (_u.rel in _simd_said
+				        or not _intrinsic_features(_e or "")):
+					continue
+				_simd_said.add(_u.rel)
+				_mflags = _wants_target_flags(_e, _u, cfg, incflags)
+				if _mflags:
+					_by_flags.setdefault(" ".join(_mflags),
+					                     []).append(_u.rel)
+			for _mflags, _rels in sorted(_by_flags.items()):
+				_head, _rest = capped(_rels, 3)
+				note(f"{', '.join(_head)}"
+				     + (f" and {_rest} more (-v for all)" if _rest else "")
+				     + f" compile{'s' if len(_rels) == 1 else ''} with "
+				     f"{_mflags}, the processor features of the intrinsics "
+				     f"used: //! @cflags {_mflags} in "
+				     f"{'that file' if len(_rels) == 1 else 'each'}, and "
+				     f"not for the whole tree unless every machine that "
+				     f"runs it has them")
 			_qt5 = (None if _qt5_said else
 			        _qt5_instead(msg, getattr(cfg, "pkg", None)))
 			if _qt5:
@@ -12286,6 +12454,10 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				# not a file for another platform, and being told to
 				# install something is worse than being told nothing.
 				found = _headers_in_tree(miss, tree_headers)
+				# The copy the resolver declined is not advice either.
+				if (len(found) == 1 and other_system_dir(found[0], cfg.os)
+				        and _tree_build_writes(miss, root, first_unit.rel)):
+					found = []
 				note(f"{miss} is on no include path here")
 				if len(found) > 1:
 					# More than one answer is why nothing resolved it.
@@ -12416,14 +12588,12 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 							     f"not there now -- so something outside "
 							     f"this tree has moved, or a package has "
 							     f"been uninstalled")
-						_own_dir = (None if _outside else
+						# What the build says it writes is the better answer
+						# where there is one: srecord/config.h.in, and jq's
+						# src/builtin.inc, which the root's Makefile.am makes.
+						_own_dir = (None if _outside
+						            or _tree_build_writes(miss, root, blame) else
 						            _tree_directory_of(miss, root, blame, cfg))
-						# The rule itself, where one is found, over the file that
-						# may hold it: jq's root Makefile.am writes
-						# src/builtin.inc, and src/ has no recipe file.
-						if (_own_dir and _tree_build_writes(miss, root,
-						                                    blame)):
-							_own_dir = None
 						if _own_dir:
 							note(f"{_own_dir}/ is a directory of this tree "
 							     f"and holds no {os.path.basename(miss)}: a "
@@ -13064,7 +13234,8 @@ def read_symbols(units, cfg, jobs):
 # ---------------------------------------------------------------------------
 
 class Closure:
-	__slots__ = ("root", "link", "why", "external", "ambiguous", "modules")
+	__slots__ = ("root", "link", "why", "external", "ambiguous", "modules",
+	             "crate_undefined")
 
 	def __init__(self, root):
 		self.root      = root
@@ -13076,6 +13247,8 @@ class Closure:
 		# them: compiled for a BMI rather than for an object. Filled after
 		# widening, when the link sets are final.
 		self.modules   = []
+		# Names rustc's linker found nowhere. Set by a crate's failed link.
+		self.crate_undefined = set()
 
 
 def module_prereqs(link, units):
@@ -15818,6 +15991,45 @@ def _preferred_qt(hits, order):
 RE_QT_PRIVATE_NAME = re.compile(r"^(?:Qt\w+/)?(?:private|qpa)/|_p\.h$")
 
 
+def paths_behind_header(name, pkg, store, sig, cfg):
+	"""The path flags an installed header's own includes need.
+
+    `<X11/Xft/Xft.h>' is on the compiler's own path, so it proposes no -I,
+    and its second include is <ft2build.h>, which is not: it lives in
+    /usr/include/freetype2 and `xft.pc' says so. A program including only
+    Xft.h, as cwm does, failed on a file it never names, with advice to
+    install a package that is installed. <libnotify/notify.h> is the same
+    with <glib.h>.
+
+    One level, which is what a package's front header needs and what keeps
+    this to one file read for each name. Only what the header includes
+    whatever is defined: `ifndef' is its own include guard or an opt-out,
+    and anything else is a switch nobody may have turned.
+    """
+	key = sig + "|" + ",".join(pkg.qt_order) + "|behind|" + name
+	if key in store:
+		# Repositioned for the reason `for_module' gives.
+		store[key] = store.pop(key)
+		return store[key]
+	out = []
+	path = next((p for p in (os.path.join(d, name) for d in cfg.sysincdirs)
+	             if os.path.isfile(p)), None)
+	scan = scan_source(path) if path else {}
+	guards = scan.get("inc_guards") or {}
+	for kind, inner, line in scan.get("incs") or []:
+		if kind != "<" or toolchain_owns_header(cfg, inner):
+			continue
+		if not all(c.startswith("ifndef ")
+		           for c in guards.get(str(line), "ifndef ").split(" && ")):
+			continue
+		got = pkg.for_header(inner, store, sig)
+		for u in cflag_units(got[1] if got else ()):
+			if u[0].startswith(PATH_CFLAGS) and list(u) not in out:
+				out.append(list(u))
+	store[key] = out
+	return out
+
+
 def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 	"""Packages the system includes suggest, with the -I flags they need.
 
@@ -15914,6 +16126,13 @@ def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 			if any(os.path.isfile(os.path.join(d, name))
 			       for d in pkg.explicit_incs):
 				continue
+			if (cfg is not None
+			        and os.path.basename(name) not in STANDARD_HEADERS
+			        and toolchain_owns_header(cfg, name)):
+				behind = paths_behind_header(name, pkg, store, sig, cfg)
+				for u in behind:
+					if u not in [list(p) for p in cflag_units(cflags)]:
+						cflags.extend(u)
 			got = pkg.for_header(name, store, sig)
 			if got is None:
 				continue
@@ -17827,6 +18046,29 @@ def sdcc_side_files(out, objdir):
 			           os.path.join(objdir, os.path.basename(stem) + ext))
 
 
+# What a linker calls a name nothing on its line defines: GNU ld and gold,
+# lld, and Apple's.
+RE_LD_UNDEFINED = re.compile(
+    r"undefined (?:reference to|symbol:) [`'\"]?_?_?([^\W\d]\w*)"
+    r"|^\s*\"_([^\W\d]\w*)\", referenced from", re.M)
+
+
+def rustc_leftovers(out):
+	"""The objects a failed rustc link leaves beside the program.
+
+    rustc deletes them once it has linked and not when the linker refused,
+    and beside the program is the tree's root. Matched on the program's own
+    name and rustc's suffix; the caller takes away what was there before.
+    """
+	where = os.path.dirname(out) or "."
+	stem = os.path.splitext(os.path.basename(out))[0] + "."
+	try:
+		return {os.path.join(where, f) for f in os.listdir(where)
+		        if f.startswith(stem) and f.endswith(".rcgu.o")}
+	except OSError:
+		return set()
+
+
 def link_target(t, cl, cfg, outdir, dry_run, libflags=(), cache=None,
                 root=None, quiet=False):
 	name = t.filename
@@ -17930,6 +18172,7 @@ def link_target(t, cl, cfg, outdir, dry_run, libflags=(), cache=None,
 	# --explain show for it -- but it is done here rather than run, since
 	# Windows has no cp and fmake has needed no program of its own on any
 	# platform (section 618).
+	_before = rustc_leftovers(out) if cl.root.crate_exe else set()
 	if cmd[0] == "cp":
 		try:
 			shutil.copyfile(os.path.join(root or ".", cmd[1]),
@@ -17967,6 +18210,10 @@ def link_target(t, cl, cfg, outdir, dry_run, libflags=(), cache=None,
 			# paths within this crate rather than crate names, so any of
 			# them here means something other than a missing dependency.
 			no_crate -= {"std", "core", "alloc", "crate", "self", "super"}
+			cl.crate_undefined = {a or b for a, b
+			                      in RE_LD_UNDEFINED.findall(r.stderr)}
+			for leftover in rustc_leftovers(out) - _before:
+				os.unlink(leftover)
 		dup_syms = set(RE_LD_DUPLICATE.findall(r.stderr))
 	if r.stderr.strip():
 		# A missing library produces one linker line per call site, which
@@ -19436,7 +19683,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		                     excluded=exclude_pattern,
 		                     external=conf.project.get(
 		                         "external-includes", []),
-		                     vendored=vendored_dirs(root, srcs))
+		                     vendored=vendored_dirs(root, srcs),
+		                     target_os=cfg.os)
 		for job in moc_jobs:
 			job["deps"] = sorted(
 			    _hdr_graph.reachable_headers([job["src"]]))
@@ -19530,7 +19778,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	               owns=lambda n: toolchain_owns_header(cfg, n),
 	               excluded=exclude_pattern,
 	               external=conf.project.get("external-includes", []),
-	               vendored=vendored_dirs(root, srcs))
+	               vendored=vendored_dirs(root, srcs), target_os=cfg.os)
 	# A predicate that cannot answer says so, because its silence is the
 	# permissive direction: with no search path every name reads as the
 	# tree's, which is the guess STANDARD_HEADERS exists to refuse.
@@ -20283,6 +20531,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			# entirely: the reader asked to run one file, and the fact
 			# fmake has -- and was discarding -- is that the file is not a
 			# program. This is the front end a newcomer meets first.
+			if args.run and run_rel in crate_orphans \
+			        and scans[run_rel].get("has_main"):
+				die("--run: " + rootless_programs([run_rel], scans))
 			if args.run and name == default_name(run_rel, root):
 				die(f"--run: {_rel(args.run, root)} defines no main() at "
 				    f"file scope, so there is nothing to run.\n"
@@ -20335,10 +20586,21 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			return 0
 	elif held:
 		n = len(held)
-		how = " or ".join(f"`fmake {g}`" for g in groups)
+		# A program's name wins over a group's on the command line, so in a
+		# tree with `test.c' the promise below was false: `fmake test'
+		# built that program, ran no test and exited 0.
+		own = {x: t for t in targets for x in (t.name, t.filename)}
+		how = " or ".join(f"`fmake {g}`" for g in groups if g not in own)
+		how = how and f"{how} builds and runs them"
+		for g in groups:
+			if g in own:
+				how += (("; " if how else "")
+				        + f"`fmake {g}` builds the program {g} from "
+				          f"{own[g].rel or CONF_FILE}, and runs no test: "
+				          f"rename that one with @target to have both")
 		info(f"{n} test program{'' if n == 1 else 's'} not built by "
 		     f"default ({', '.join(sorted(t.name for t in held)[:3])}"
-		     f"{', ...' if n > 3 else ''}); {how} builds and runs them")
+		     f"{', ...' if n > 3 else ''}); {how}")
 	if optional and not args.targets and not args.eject:
 		n = len(optional)
 		info(f"{n} target{'' if n == 1 else 's'} not built by default "
@@ -22064,7 +22326,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					      "such a file library material")
 				if broken:
 					name_absent_dirs(conf, root)
-				die("no target could be built")
+				_rootless = rootless_programs(crate_orphans, scans)
+				die("no target could be built"
+				    + (": " + _rootless if _rootless else ""))
 
 		forced = [units[f] for f in forced_rels if f in units]
 		# The vendored main()s too. They stopped rooting a target, which is
@@ -23882,7 +24146,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					     f"not share with fmake. `cargo build' is what "
 					     f"builds these; fmake has no way to be told, "
 					     f"since a target here is named by a crate root "
-					     f"and this is not one.")
+					     f"and this is not one."
+					     + (f" Moved to "
+					        f"{os.path.splitext(rel)[0]}/main.rs it is "
+					        f"the same program to Cargo, and a crate "
+					        f"root here."
+					        if scans[rel].get("has_main") else ""))
 			if _orphrest:
 				note(f"... and {_orphrest} more .rs file(s) (-v for all)")
 			# The remedy names Q_INIT_RESOURCE rather than --force-link,
@@ -24356,6 +24625,28 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 						     f"lives in a build file fmake does not read")
 					note("`mod' draws a file into this crate; `use "
 					     "othercrate::' needs Cargo")
+				# A C function called through `extern "C"', with the C
+				# that defines it in this tree. The build ended on
+				# `not compiled: nothing reaches it (--force-link ...)'
+				# about that file, which is untrue and does not help.
+				_from_c = cl.crate_undefined
+				_c_files = [rel for rel in sorted(srcs)
+				            if os.path.splitext(rel)[1] not in CRATE_EXTS
+				            and _from_c.intersection(
+				                scans.get(rel, {}).get("defs") or [])]
+				if _c_files:
+					_head, _rest = capped(_c_files, 3)
+					_these = sorted(_from_c.intersection(
+					    d for rel in _c_files for d in scans[rel]["defs"]))
+					note(f"{', '.join(capped(_these, 3)[0])} "
+					     f"{'is' if len(_these) == 1 else 'are'} defined in "
+					     f"{', '.join(_head)}"
+					     + (f" and {_rest} more" if _rest else "")
+					     + ", and rustc links this program: fmake gives it "
+					       "no C, and --force-link does not either")
+					note("the other way round it builds: the main() in C, "
+					     "and the Rust in a lib.rs whose functions are "
+					     "#[no_mangle] extern \"C\"")
 				continue
 			if res and res["chosen"]:
 				note(f"resolved to: {' '.join(res['ldflags'])}")
@@ -25409,6 +25700,26 @@ def _refuse_unnameable(targets, closures, root, extra=()):
 		      "`--eject ninja' is not an answer either.")
 
 
+def _refuse_taken(targets, taken, outdir):
+	"""A program whose name the emitted build file already uses.
+
+    A tree with `install.c' got a Makefile where `install' was both the
+    program and the install rule: a bare `make' ran the install, since `all'
+    depends on it. `test.c' beside a test directory made ninja refuse the
+    whole file with `multiple rules generate test', and make drop the rule
+    that runs the tests. `build.c' cannot be linked over the directory the
+    objects go in. Under `-o' the program is DIR/install, which clashes with
+    nothing.
+    """
+	bad = sorted(t.filename for t in targets if t.filename in taken)
+	if bad and not outdir:
+		die("cannot eject a build with a program called "
+		    + ", ".join(bad) + ": the build file has a rule or a directory "
+		    "of that name.\nEject with `-o DIR', which puts the programs "
+		    "in a directory of their own, or rename it with @target or a "
+		    f"[target.NEW_NAME] with its root in {CONF_FILE}.")
+
+
 def _refuse_whitespace(targets, closures, root, extra=(),
                        asked="make"):
 	"""Make cannot express some of the names a filesystem allows.
@@ -25525,10 +25836,6 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 	# the path comes through absolute and the case that builds from a
 	# clean tree fails rather than passing on a guess.
 	objdir = os.path.join(root, STATE_DIR, "obj", cfg.key)
-	# Both ejected forms run their tests from the tree root, so $bin(NAME)
-	# resolves to the same relative path the recipe below invokes.
-	eject_bins = {x.name: "./" + x.filename for x in targets}
-	eject_files = {x.name: x.filename for x in targets}
 	P = "FM_" if fragment else ""
 	# A Windows build may be made by mingw32-make on a machine with no
 	# sh.exe, which is what Qt's own MinGW is, and that make runs recipes
@@ -25556,6 +25863,10 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 	_refuse_unnameable(targets, closures, root, gen_srcs)
 	_refuse_whitespace(targets, closures, root, gen_srcs,
 	                   asked=asked)
+	# A fragment's own rules are all `fmake-something'.
+	_refuse_taken(targets, {EJECT_BUILD_DIR} | (set() if fragment else
+	              {"all", "clean", "install", "uninstall", "deb"}
+	              | {t.test_group for t in targets if t.test}), outdir)
 	any_crate = any(u.crate for t in targets for u in closures[t].link)
 	common = _eject_flags(demote_shadowing(cfg.base_cflags() + incflags),
 	                      root, _mk_flag)
@@ -25849,6 +26160,24 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 	def art(name):
 		return f"$({P}OUTDIR)/{name}" if outdir else name
 
+	def run_path(name, where=""):
+		"""An artifact as a command standing in `where' names it."""
+		path = art(name)
+		if outdir and os.path.isabs(outdir):
+			return path
+		if where:
+			path = os.path.relpath(path, where)
+		return path if path.startswith(".") else "./" + path
+
+	def outdir_ref(line):
+		# `$(OUTDIR)' is make's to expand, and _mk_cmd doubled its dollar.
+		return line.replace(f"$$({P}OUTDIR)", f"$({P}OUTDIR)")
+
+	# `$bin(NAME)' and `uses' were `./NAME' whatever `-o' and test-cwd
+	# said, so a test was handed the path of a program that was not there.
+	eject_bins = {x.name: run_path(x.filename) for x in targets}
+	eject_files = {x.name: art(x.filename) for x in targets}
+
 	# Initialised rather than left to the first block that appends to it:
 	# make imports the environment, so an exported FLAVOUR would otherwise
 	# become part of the stamp's contents and a tree would rebuild when a
@@ -26055,13 +26384,11 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 		for t in sorted(by_group[g], key=lambda x: x.name):
 			argv = " ".join(_mk_cmd(shlex.quote(x))
 			                for x in test_args(conf, t))
-			env = " ".join(_mk_cmd(_sh_env(p))
-			               for p in test_env_pairs(conf, t, eject_bins))
 			where = test_cwd(conf, t, root)
-			prog = ("./" + art(t.filename) if not where
-			        else os.path.relpath(art(t.filename), where))
-			if where and not prog.startswith((".", "/")):
-				prog = "./" + prog
+			bins = {x.name: run_path(x.filename, where) for x in targets}
+			env = outdir_ref(" ".join(
+			    _mk_cmd(_sh_env(p)) for p in test_env_pairs(conf, t, bins)))
+			prog = run_path(t.filename, where)
 			# After the environment and before the program: `VAR=x timeout
 			# 2 ./prog' sets the variable for both, where the other order
 			# asks timeout to execute `VAR=x'.
@@ -26080,7 +26407,7 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 			a(f"ifdef {P}CMD")
 			# `$(OUTDIR)' is make's to expand, and with backslashes.
 			a("\t" + _mk_cmd(_cmd_test_line(
-			    where, test_env_pairs(conf, t, eject_bins),
+			    where, test_env_pairs(conf, t, bins),
 			    os.path.relpath(art(t.filename), where) if where
 			    else art(t.filename),
 			    test_args(conf, t))).replace(
@@ -26118,7 +26445,7 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 				# nothing -- a recipe that runs, succeeds, and produces an
 				# empty file.
 				a("\t" + ("@" if quiet else "") + ("-" if ignore else "")
-				  + line.replace("$", "$$"))
+				  + outdir_ref(line.replace("$", "$$")))
 			# Secondary outputs hang off the first, which is the portable way
 			# to say one command produces several files.
 			for extra in outs[1:]:
@@ -26674,6 +27001,8 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 			# wrote the file and every later one with a different prefix
 			# published the first one's. That is the class
 			# build-and-commit.md names, in a file other projects read.
+			# Compared first, as the flavour stamp is, so a second make
+			# with nothing to do writes nothing.
 			a(f".PHONY: {t.name}.pc")
 			a(f"{t.name}.pc:")
 			# `${prefix}` is a pkg-config variable and a Make variable
@@ -26691,19 +27020,24 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 			# so a package build passing LIBDIR=/usr/lib/<triplet> gets a
 			# .pc that says so -- lintian's pkg-config-unavailable-for-
 			# cross-compilation is exactly a .pc that did not.
+			# Unprefixed in a fragment too: these are the five names the
+			# install block above leaves the parent to set. Read as
+			# $(FM_PREFIX) they were empty, and make-fragment published a
+			# .pc with no prefix, no libdir and no includedir.
 			def _pc_line(l):
 				if l.startswith("prefix="):
-					return f"prefix=$({P}PREFIX)"
+					return "prefix=$(PREFIX)"
 				for key, var in (("libdir=", "LIBDIR"),
 				                 ("includedir=", "INCLUDEDIR")):
 					if l.startswith(key):
-						return (f"'{key}$(patsubst $({P}PREFIX)/%,"
-						        f"$${{prefix}}/%,$({P}{var}))'")
+						return (f"'{key}$(patsubst $(PREFIX)/%,"
+						        f"$${{prefix}}/%,$({var}))'")
 				return shlex.quote(l.replace("$", "$$"))
 			args_ = " ".join(_pc_line(l)
 			                 for l in text.rstrip("\n").split("\n"))
 			if not win:
-				a(f"\tprintf '%s\\n' {args_} > $@")
+				a(f"\t@printf '%s\\n' {args_} | cmp -s - $@ || \\")
+				a(f"\t\tprintf '%s\\n' {args_} > $@")
 				a("")
 				continue
 			# cmd.exe has no printf, and `echo' would need each line
@@ -26713,18 +27047,19 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 			# lines as above, unquoted, since no shell reads them.
 			def _pc_raw(l):
 				if l.startswith("prefix="):
-					return f"prefix=$({P}PREFIX)"
+					return "prefix=$(PREFIX)"
 				for key, var in (("libdir=", "LIBDIR"),
 				                 ("includedir=", "INCLUDEDIR")):
 					if l.startswith(key):
-						return (f"{key}$(patsubst $({P}PREFIX)/%,"
-						        f"$${{prefix}}/%,$({P}{var}))")
+						return (f"{key}$(patsubst $(PREFIX)/%,"
+						        f"$${{prefix}}/%,$({var}))")
 				return l.replace("$", "$$")
 			pc_var = f"{P}PC_{_mk_ident(t.name).upper()}"
 			a(f"ifdef {P}CMD")
 			a(f"\t$(file >$@,$({pc_var}))")
 			a("else")
-			a(f"\tprintf '%s\\n' {args_} > $@")
+			a(f"\t@printf '%s\\n' {args_} | cmp -s - $@ || \\")
+			a(f"\t\tprintf '%s\\n' {args_} > $@")
 			a("endif")
 			a(f"define {pc_var}")
 			for l in text.rstrip("\n").split("\n"):
@@ -26981,10 +27316,6 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 	# clean tree fails rather than passing on a guess.
 	objdir = os.path.join(root, STATE_DIR, "obj", cfg.key)
 
-	# Both ejected forms run their tests from the tree root, so $bin(NAME)
-	# resolves to the same relative path the recipe below invokes.
-	eject_bins = {x.name: "./" + x.filename for x in targets}
-	eject_files = {x.name: x.filename for x in targets}
 	# ninja on Windows starts every command with CreateProcess, never with
 	# a shell, so a rule that wants one says `cmd /c' there. Keyed on the
 	# host rather than the target: a file ejected on Linux for Windows is
@@ -26999,6 +27330,8 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 	_refuse_leading_dash(targets, closures, root, nj_extra)
 	_refuse_unnameable(targets, closures, root,
 	                 nj_extra + ([outdir] if outdir else []))
+	_refuse_taken(targets, {EJECT_BUILD_DIR, "install", "uninstall"}
+	              | {t.test_group for t in targets if t.test}, outdir)
 	common = " ".join(_eject_flags(demote_shadowing(cfg.cflags + incflags),
 	                               root, _nj_flag))
 	override = " ".join(_eject_flags(cfg.override, root, _nj_flag))
@@ -27084,6 +27417,17 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 	# ninja-escaped path inside `sh -c' is a path with a literal `$' in it.
 	def _art_path(name):
 		return os.path.join(outdir, name) if outdir else name
+
+	def run_path(name, where=""):
+		"""An artifact as a command standing in `where' names it."""
+		path = _art_path(name)
+		if where and not os.path.isabs(path):
+			path = os.path.relpath(path, where)
+		return path if path.startswith((".", "/")) else "./" + path
+
+	# As in the Makefile: where `-o' and test-cwd put them.
+	eject_bins = {x.name: run_path(x.filename) for x in targets}
+	eject_files = {x.name: _art_path(x.filename) for x in targets}
 	a("")
 	# `deps = gcc` lets ninja read the depfile and then discard it, which is
 	# what makes header dependencies free here too.
@@ -27676,15 +28020,12 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 		a("")
 		def _run_one(t):
 			where = test_cwd(conf, t, root)
-			prog = _art_path(t.filename)
-			if where:
-				prog = os.path.relpath(prog, where)
-			if not prog.startswith((".", "/")):
-				prog = "./" + prog
+			prog = run_path(t.filename, where)
+			bins = {x.name: run_path(x.filename, where) for x in targets}
 			limit = test_deadline(conf, t)
 			words = ([f"cd {shlex.quote(where)} &&"] if where else []) + [
 			    _nj_esc(_sh_env(p))
-			    for p in test_env_pairs(conf, t, eject_bins)] + (
+			    for p in test_env_pairs(conf, t, bins)] + (
 			    [f"timeout {limit}"] if limit else []) + [
 			    " ".join(_nj_esc(shlex.quote(x))
 			             for x in [prog] + test_args(conf, t))]
@@ -27708,11 +28049,12 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 				prog = _art_path(t.filename)
 				if where:
 					prog = os.path.relpath(prog, where)
+				bins = {x.name: run_path(x.filename, where) for x in targets}
 				edge = _ninja(f"run-{g}-{t.name}")
 				edges.append(edge)
 				a(f"build {edge}: run_{_mk_ident(g)} | {_ins}")
 				a("  line = " + _nj_esc(_cmd_test_line(
-				    where, test_env_pairs(conf, t, eject_bins), prog,
+				    where, test_env_pairs(conf, t, bins), prog,
 				    test_args(conf, t))))
 				a(f"  name = {t.name}")
 			a(f"build run-{g}: phony {' '.join(edges)}")
@@ -27855,6 +28197,17 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 				if l.startswith("prefix="):
 					parts.append('"prefix=$${PREFIX:='
 					             + default["prefix"] + '}"')
+				elif l.startswith(("libdir=", "includedir=")):
+					# The install rule reads these two from the environment
+					# as it does PREFIX: `LIBDIR=/usr/lib/<triplet> ninja
+					# install' put the library there and a .pc beside it
+					# naming ${prefix}/lib. `\\}' or the default's own
+					# brace would end the expansion.
+					key, val = l.split("=", 1)
+					for c in "$}":
+						val = val.replace(c, "\\" + c)
+					parts.append((f'"{key}=${{{key.upper()}:-{val}}}"')
+					             .replace("$", "$$"))
 				else:
 					parts.append(shlex.quote(l).replace("$", "$$"))
 			a("")
@@ -27879,7 +28232,12 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 				                  for i, l in enumerate(lines))
 				a(f"  command = cmd /c {body}")
 			else:
-				a(f"  command = printf '%s\\n' {' '.join(parts)} > $out")
+				# Written only where it differs, and `restat' so that ninja
+				# sees it did not: the edge runs each time, below.
+				a(f"  command = printf '%s\\n' {' '.join(parts)} > $out.new; "
+				  f"if cmp -s $out.new $out; then rm -f $out.new; "
+				  f"else mv -f $out.new $out; fi")
+				a("  restat = 1")
 			a(f"  description = PC {t.name}.pc")
 			# Rebuilt every run: ninja re-runs on a changed command line,
 			# and this command is identical while the environment that
