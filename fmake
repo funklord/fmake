@@ -3512,8 +3512,12 @@ def test_cwd(conf, t, root):
 
 
 def run_tests_now(targets, root, outdir, conf, dry_run=False, known=None,
-                  gui=()):
+                  gui=(), unbuilt=()):
 	"""Build step done; now run them. Returns a process exit status.
+
+    `unbuilt' are the tests asked for that did not build. They count as not
+    run: the others still have an answer to give, and one file for a library
+    that is not here is no reason to withhold it (section 716).
 
     Sequentially and in name order, because a test suite that passes only
     on an idle machine is a test suite that will fail in CI and nowhere
@@ -3545,7 +3549,7 @@ def run_tests_now(targets, root, outdir, conf, dry_run=False, known=None,
 	# Neither a pass nor a failure, and it needs its own count for the
 	# tally to stop contradicting the prose above it: fmake said "this is
 	# not a test that failed" and then printed "1 of 1 failed".
-	not_run = []
+	not_run = list(unbuilt)
 	for t in sorted(targets, key=lambda x: x.name):
 		exe = os.path.abspath(os.path.join(outdir, t.filename))
 		argv = _RUNNER[0] + [exe] + test_args(conf, t)
@@ -3660,8 +3664,9 @@ def run_tests_now(targets, root, outdir, conf, dry_run=False, known=None,
 		return shown + (f", and {len(names) - 6} more"
 		                if len(names) > 6 else "")
 
+	total = len(targets) + len(unbuilt)
 	if failed:
-		warn(f"{len(failed)} of {len(targets)} failed: {_some(failed)}")
+		warn(f"{len(failed)} of {total} failed: {_some(failed)}")
 	if not_run:
 		# Reported apart from failures because it is a different fact, and
 		# non-zero all the same. A test that did not run has not failed --
@@ -3669,7 +3674,7 @@ def run_tests_now(targets, root, outdir, conf, dry_run=False, known=None,
 		# not passed either, and `fmake test' exists to say that they did.
 		# Calling this a skip would make the status green over a suite that
 		# verified nothing, which is the vacuous pass one level up.
-		warn(f"{len(not_run)} of {len(targets)} not run: {_some(not_run)}")
+		warn(f"{len(not_run)} of {total} not run: {_some(not_run)}")
 	if failed or not_run:
 		return 1
 	n = len(targets)
@@ -20107,6 +20112,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# Only what a bare run would have built: telling a reader that plain
 	# `fmake' builds a default = false target would be untrue.
 	_unasked_plain = [t for t in unasked if t.default]
+	tests_asked = {t.name for t in wanted if t.test_group in run_groups}
 	if _unasked_plain and (run_groups or asked_phony):
 		n = len(_unasked_plain)
 		info(f"{n} program{'' if n == 1 else 's'} not asked for "
@@ -23951,27 +23957,32 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# some earlier version of the code, which is the failure this whole
 	# convention was traded against.
 	if run_groups and not failed:
+		say()
 		if broken:
-			say()
-			warn(f"{len(broken)} file(s) did not compile; not running tests")
 			# The same list as the ordinary path, which returned before
-			# reaching it. This is the path where the names matter most:
-			# the suite did not run, so the count is everything the reader
-			# is given, and the compiler's own output is grouped and
+			# reaching it: the compiler's own output is grouped and
 			# capped -- measured on fuzznet, `5 file(s) did not compile'
 			# with one error visible in the scroll and no file named
 			# anywhere.
+			warn(f"{len(broken)} file(s) did not compile; running the "
+			     f"tests that built")
 			name_broken(broken, vendored)
 			name_absent_dirs(conf, root)
-			return 1
-		say()
+			say()
 		gui = {t.name for t in wanted
 		       if any(RE_QT_LIB_ANY.match(l)
 		              for l in (resolutions.get(t) or {}).get("chosen", []))}
-		return run_tests_now([t for t in wanted
-		                      if t.test_group in run_groups],
-		                     root, outdir, conf, args.dry_run,
-		                     known=targets, gui=gui)
+		runnable = [t for t in wanted if t.test_group in run_groups]
+		status = run_tests_now(runnable, root, outdir, conf, args.dry_run,
+		                       known=targets, gui=gui,
+		                       unbuilt=[n for n, _why in skipped
+		                                if n in tests_asked])
+		if broken and not status:
+			# Every test ran, and the last line says they passed.
+			warn(f"{len(broken)} file(s) did not compile, named above "
+			     f"the tests")
+			status = 1
+		return status
 
 	if broken:
 		say()

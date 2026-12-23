@@ -40800,18 +40800,19 @@ int main(void){
 
 
 @case
-def a_test_run_that_will_not_run_names_the_files_that_stopped_it(t):
+def a_test_run_names_the_files_that_did_not_compile(t):
 	"""`fmake test' printed a count and no names, where a build prints both.
 
     The ordinary path has a careful list -- the tree's own files first,
     the vendored ones counted rather than listed, a variant's target
     unpacked from behind the NUL in its key -- and section 390's own
     comment explains why each of those was needed. The `fmake test' path
-    returns before reaching any of it.
+    returned before reaching any of it.
 
     **That is the path where the names matter most.** The suite did not
-    run, so the count is everything the reader is given, and the
-    compiler's own output is grouped and capped. Measured on fuzznet:
+    run then, so the count was everything the reader was given, and the
+    compiler's own output is grouped and capped. The tests that built run
+    since section 716, below the names. Measured on fuzznet:
     `5 file(s) did not compile; not running tests', one compiler error
     visible in the whole scroll, and no file named anywhere in it.
 
@@ -40838,16 +40839,27 @@ int main(void){ return 0; }
 	out = r.stdout + r.stderr
 	check(r.returncode != 0,
 	      f"a test run with a file that will not compile should fail: {out}")
-	check("not running tests" in out,
-	      f"the run should decline to run the suite: {out}")
+	check("RUN good_test" in out and "RUN broken_test" not in out
+	      and "1 of 2 not run: broken_test" in out,
+	      f"the test that built should run and the other be counted: {out}")
 	# The control: something did build, so `broken' is a list beside a
 	# working target rather than the whole tree failing -- which is the
 	# arrangement that reaches this path at all.
 	check("built good_test" in out,
 	      f"the good test should still have been built: {out}")
-	check("test/broken_test.c" in out.split("not running tests")[1],
+	check("test/broken_test.c" in out.split("running the tests that")[1],
 	      f"the count is given and the file is not, so there is nothing "
 	      f"to act on: {out}")
+
+	# Every test ran and passed, and a file asked for did not compile: the
+	# run has not succeeded, and does not end on the line that says so.
+	os.unlink(os.path.join(t.dir, "test/broken_test.c"))
+	t.write("bad.c", "int main(void){ return no_such_name; }\n")
+	r = t.fmake("test", "bad")
+	out = r.stdout + r.stderr
+	check("1 test passed" in out and r.returncode != 0
+	      and "did not compile" in out.split("1 test passed")[1],
+	      f"passing tests hid a file that did not compile: {out}")
 
 
 @case

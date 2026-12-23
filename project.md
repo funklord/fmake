@@ -765,6 +765,7 @@ that had been green about nothing for five commits ·
 [713. LXQt and KDE programs](#713-lxqt-and-kde-programs)
 [714. Two forms of one name](#714-two-forms-of-one-name)
 [715. A first build reads less of the libraries](#715-a-first-build-reads-less-of-the-libraries)
+[716. The tests that built are run](#716-the-tests-that-built-are-run)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52342,3 +52343,23 @@ Not changed: static archives, whose own index was already one read and
 where the same look-up gained nothing on mingw's 894.
 
 Case `a_sweep_looks_only_for_the_names_it_is_asked`.
+
+## 716. The tests that built are run
+
+`fmake test` ran nothing at all when any file had not compiled. The reason
+was that a partial suite must not read as a pass. It cost four siblings
+their whole result, each for one file that had no say in the others: situ's
+eleven good tests of twelve, openmlx4's fourteenth, which wants an mstflint
+tree that is not here, and in fuzznet and diskcfgd vendored files that
+widening had only tried. fmake finds the tests itself, so it always meets
+the optional one that a Makefile's list leaves out.
+
+The tests that built run now. One that did not is counted as *not run*, the
+count section 15 made for a test of another machine, and the status is not
+zero. Where every test ran and passed and some other file is broken, that
+is said again after them, so the last line is not the one that says passed.
+
+A failed **link** still stops the run, as before: what is said about it is
+long, and tests running below it would push it off the screen.
+
+Case `a_test_run_names_the_files_that_did_not_compile` holds both.

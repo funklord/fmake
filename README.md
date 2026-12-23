@@ -542,6 +542,9 @@ so `tests/live/fetch_test.c` is in the `live` group without the annotation;
 no other directory name is a group, and a file's own `@test` still wins.
 Ejected build files get a rule per group, and `all` depends on none of them.
 
+A test that does not compile, for want of a library say, does not hold back
+the others: they run, it is counted as *not run*, and the status is not zero.
+
 `fmake test NAME...` runs only the tests named, which is what re-running one
 out of sixty-six wants. Each test gets sixty seconds, because one that hangs
 should not suspend the suite — `test-timeout` under `[project]` or `[target.NAME]` changes it, and
