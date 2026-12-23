@@ -1189,6 +1189,15 @@ RE_FUNC_PTR_DEF = re.compile(
     r'\((?:[^;{()]*\([^;{()]*\))+[^;{()]*\)'
     r'(?:[ \t\n]*(?:const|noexcept|override|final))*[ \t\n]*\{', re.M)
 
+# A function whose head is a macro's to write: `SUITE(match_suite) {' is
+# greatest's `void match_suite(void) {'. fzy's test program calls three of
+# them, each in a file of its own, and all three were `nothing in this tree
+# appears to define them'. At the start of a line and with one name alone,
+# so that neither a call nor an indented `if (x) {' matches; a macro that
+# builds another name out of this one costs nothing, as no symbol asks.
+RE_MACRO_FUNC_DEF = re.compile(
+    r'^[^\W\d]\w*[ \t]*\([ \t]*([^\W\d]\w*)[ \t]*\)[ \t\n]*\{', re.M)
+
 # The class an out-of-line member is defined in, which is how a vtable gets
 # proposed at all. `_ZTV6Widget' is not a string any source spells, so
 # section 15 recorded that nothing scanning for apparent definitions reaches
@@ -1877,6 +1886,7 @@ def scan_source(path):
 				defs.add(owner)
 				owners.add(owner)
 		defs |= set(RE_FUNC_PTR_DEF.findall(code))
+		defs |= set(RE_MACRO_FUNC_DEF.findall(code))
 		defs |= set(RE_FUNC_PTR_OBJ.findall(code))
 		for group in RE_DATA_DEF_LIST.findall(code):
 			defs |= set(RE_DECLARATOR.findall(group))
@@ -20170,6 +20180,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	for t in targets:
 		if t.members is not None and t.conf.get("sources"):
 			t.members = _expand_sources(t.conf["sources"], root, proj, t.name)
+			# `root' beside `sources' names a file of the target too. Left
+			# out of a library it was never compiled, and what only it
+			# defines was looked for in installed libraries: bzip2's own
+			# libbz2.so linked the system's -lbz2.
+			if t.conf.get("root") and t.rel not in t.members:
+				t.members.insert(0, t.rel)
 
 	# A version script lists the symbols a shared library exports and hides
 	# the rest; a program and a static archive have no exported-symbol table
@@ -28270,7 +28286,10 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 			a("  command = " + "; ".join(steps))
 		a("  description = INSTALL")
 		a("  pool = console")
-		deps = " ".join(sorted({art(t.filename) for t in targets}
+		# What a bare build makes, as make's `install: all' has it. Every
+		# target was named here, so `ninja install' compiled the tests and
+		# stopped where one did not link.
+		deps = " ".join(sorted({art(t.filename) for t in targets if t.plain}
 		                       | {_ninja(t.name) + ".pc" for t, _x in pcs}))
 		a(f"build install: install | {deps}")
 

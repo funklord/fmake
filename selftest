@@ -50071,6 +50071,65 @@ def a_rust_program_wanting_c_from_its_tree_is_told(t):
 	check(not left, f"rustc's objects are left in the tree: {left}")
 
 
+@case
+def a_libraries_root_is_in_it_beside_its_sources(t):
+	"""[target.*] with root and sources both left the root out of a library:
+	it was never compiled, and what only it defines was looked for in
+	installed ones. bzip2's own libbz2.so linked the system's -lbz2."""
+	t.write("api.c", "int help(void); int api(void) { return help(); }\n")
+	t.write("help.c", "int help(void) { return 1; }\n")
+	for extra in ('"help.c"', '"help.c", "api.c"'):
+		t.write("fmake.toml", '[target.q]\nkind = "static"\nroot = "api.c"\n'
+		        f"sources = [{extra}]\n")
+		r = t.fmake()
+		check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+		has = subprocess.run(["ar", "t", "libq.a"], cwd=t.dir, text=True,
+		                     capture_output=True).stdout.split()
+		check(len(has) == 2 and len(set(has)) == 2,
+		      f"sources = [{extra}]: libq.a holds {has}")
+
+
+@case
+def an_ejected_install_builds_no_tests(t):
+	"""ninja's install named every target, so it compiled the tests and
+	stopped where one did not link. make's took what a bare build makes."""
+	t.write("app.c", "int main(void) { return 0; }\n")
+	t.write("tests/t_test.c", "int main(void) { return 1; }\n")
+	dest = os.path.join(t.dir, "s")
+	for tool, name in (("make", "Makefile"), ("ninja", "build.ninja")):
+		if not shutil.which(tool):
+			continue
+		r = t.fmake("--eject", tool)
+		check(r.returncode == 0, f"--eject {tool}: {r.stderr}")
+		t.write(name, r.stdout)
+		shutil.rmtree(dest, ignore_errors=True)
+		r = subprocess.run([tool, "install"], cwd=t.dir, text=True,
+		                   capture_output=True, timeout=100,
+		                   env={**os.environ, "DESTDIR": dest})
+		check(r.returncode == 0, f"{tool} install: {r.stdout}{r.stderr}")
+		check(os.path.isfile(os.path.join(dest, "usr/local/bin/app")),
+		      f"{tool} installed no app")
+		check(not os.path.exists(os.path.join(t.dir, "t_test")),
+		      f"{tool} install built the test")
+
+
+@case
+def a_function_a_macro_heads_is_found(t):
+	"""greatest's `SUITE(match_suite) {' is a definition of match_suite, and
+	fzy's three, each in a file of its own, were defined nowhere."""
+	t.write("suite.h", "#define SUITE(NAME) void NAME(void)\n")
+	t.write("one.c", '#include "suite.h"\nSUITE(match_suite) {\n}\n')
+	t.write("two.c", '#include "suite.h"\nSUITE(other_suite)\n{\n}\n')
+	t.write("app.c", '#include "suite.h"\nextern SUITE(match_suite);\n'
+	        "extern SUITE(other_suite);\n"
+	        "int main(void) { match_suite(); other_suite(); return 0; }\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"did not link: {r.stdout}{r.stderr}")
+
+
+# ---------------------------------------------------------------------------
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

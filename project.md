@@ -52464,6 +52464,13 @@ builds of both. Eleven faults, most of them one name read two ways.
   naming no flag. The feature is read out of the compiler's own header, the
   flags are tried on the file, and `@cflags` for that file is what is said.
   Not added unasked: the program would then need the processor it names.
+- **A library's `root` beside its `sources`** was left out of it, so what
+  only the root defines was looked for in installed libraries: bzip2's own
+  libbz2.so linked the system's.
+- **`ninja install` of an ejected build** built the tests, and stopped where
+  one did not link.
+- **A function whose head a macro writes**, greatest's
+  `SUITE(match_suite) {`, was defined nowhere (fzy).
 
 Cases `a_platform_after_a_hyphen_is_a_platform`,
 `another_systems_config_h_does_not_answer_ours`,
@@ -52473,5 +52480,8 @@ Cases `a_platform_after_a_hyphen_is_a_platform`,
 `an_ejected_build_does_not_share_a_name_with_its_rules`,
 `intrinsics_are_answered_with_the_flag_they_need`,
 `a_rust_program_not_called_main_rs_is_explained`,
-`a_module_may_be_in_a_program_and_its_library` and
-`a_rust_program_wanting_c_from_its_tree_is_told`.
+`a_module_may_be_in_a_program_and_its_library`,
+`a_rust_program_wanting_c_from_its_tree_is_told`,
+`a_libraries_root_is_in_it_beside_its_sources`,
+`an_ejected_install_builds_no_tests` and
+`a_function_a_macro_heads_is_found`.
