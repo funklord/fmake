@@ -49512,6 +49512,63 @@ def a_target_kept_for_when_it_is_named(t):
 	      f"{[l for l in nj.stdout.splitlines() if 'default' in l]}")
 
 
+@case
+def a_sweep_looks_only_for_the_names_it_is_asked(t):
+	"""A first build read every name of every library for the two it wanted,
+	and one new call in a tree did it all again. Now each name is looked up
+	in a library's strings first, and only names new to the tree are.
+
+	What a lookup by string could get wrong: `far' is kept as the tail of
+	`xfar', and libuser holds `far' only as a name it wants itself."""
+	cc = shutil.which("cc")
+	if not cc:
+		raise Skip("no cc to build libraries with")
+	libs = os.path.join(t.dir, "libs")
+	os.makedirs(libs)
+
+	def library(name, text):
+		# From stdin: a source in the tree would be compiled in instead.
+		made = subprocess.run([cc, "-shared", "-fPIC", "-o",
+		                       os.path.join(libs, f"lib{name}.so"),
+		                       "-xc", "-"],
+		                      input=text, capture_output=True, text=True)
+		if made.returncode != 0:
+			raise Skip(f"cc cannot build a shared library: {made.stderr}")
+
+	library("deffar", "int xfar(void){ return 1; }\nint far(void){ return 0; }\n")
+	library("user", "int far(void);\nint use_far(void){ return far(); }\n")
+	library("near", "int near(void){ return 0; }\n")
+	t.write("fmake.toml", f'[toolchain]\nlib-dirs = ["{libs}"]\n')
+	t.write("main.c", "int far(void);\nint main(void){ return far(); }\n")
+	r = t.fmake("--explain")
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and "-ldeffar" in out and "-luser" not in out,
+	      f"far is not taken from the one library defining it: {out}")
+
+	t.write("main.c", "int far(void);\nint near(void);\n"
+	        "int main(void){ return far() + near(); }\n")
+	r = t.fmake("-v")
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"adding a call broke the build: {out}")
+	check("resolving 1 external symbol(s)" in out,
+	      f"one new name swept for all of them again: {out}")
+
+	ex = t.fmake("--explain").stdout
+	check("-ldeffar" in ex and "-lnear" in ex,
+	      f"the link lost a library when a call was added: {ex}")
+
+	# A name nothing provided is remembered too, until the libraries change.
+	t.write("main.c", "int near(void);\nint late(void);\n"
+	        "int main(void){ return near() + late(); }\n")
+	r = t.fmake()
+	check(r.returncode != 0, "a name no library has was linked")
+	library("near", "int near(void){ return 0; }\nint late(void){ return 0; }\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"a rebuilt library is still remembered as lacking a name: "
+	      f"{r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

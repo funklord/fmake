@@ -764,6 +764,7 @@ that had been green about nothing for five commits ·
 [712. Doxygen's own commands](#712-doxygens-own-commands)
 [713. LXQt and KDE programs](#713-lxqt-and-kde-programs)
 [714. Two forms of one name](#714-two-forms-of-one-name)
+[715. A first build reads less of the libraries](#715-a-first-build-reads-less-of-the-libraries)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52308,3 +52309,36 @@ says so), its CMake writes a header, and two libraries are missing here.
 
 Cases `two_ui_files_of_one_name_each_serve_their_own_directory` and
 `an_empty_qrc_declares_nothing`.
+
+## 715. A first build reads less of the libraries
+
+Measured from the outside: a tree of two files took 4.1 s of processor time
+to build the first time and 0.3 s after. Three seconds of it was
+`find_providers`, which read all 965,000 names that 602 shared libraries
+export to find the two or three the program wanted. Section 5's sweep was
+"about a second" when it was written; what grows is what is installed.
+
+**Up to 64 names, each is looked for in a library's strings first**, and
+only the symbol entries that begin at a place found are read. It is not
+enough that the string is there: most libraries hold `printf` as a name
+they want themselves. Nor can the strings be split at their ends, since a
+linker keeps `sin` as the tail of `asin`. Looking for one name in all 71 MB
+costs 24 ms, so past a hundred or so the whole read is cheaper. The sweep
+goes from 3.2 s to 0.7 for a small program's names. Compared with the old
+one on this machine's libraries, and on mingw's two sets, for sets of 1 to
+65 names drawn from them: the same providers each time.
+
+**A new call sweeps for itself alone.** The answer was kept against the
+whole set of names, so one call to a library function not used before, in
+a tree of any size, read everything again. Each kept answer now carries
+the stamp of the libraries it was asked of, and a set asked of the same
+libraries takes from it what it can, the names nothing provides included.
+
+An index of every library's names in the user's cache was the other way,
+and is still refused, for section 5's reason: with no index nothing can be
+stale.
+
+Not changed: static archives, whose own index was already one read and
+where the same look-up gained nothing on mingw's 894.
+
+Case `a_sweep_looks_only_for_the_names_it_is_asked`.

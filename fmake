@@ -260,6 +260,10 @@ CACHE_FILE  = "cache.json"
 # by the symbol set, the library directories and the target identity, and
 # an unbounded one grew by an entry for every source added or removed.
 PROVIDER_KEYS_KEPT = 8
+
+# Up to this many names, a sweep looks for each in a library's strings
+# before reading its symbols; see `sought_names'.
+SOUGHT_NAMES_MAX = 64
 # Pkg-config signature groups kept in the `headers' store. Counted in
 # GROUPS and not in entries, which is the whole difference from the
 # constant above: a provider key is one per target, and a headers key is
@@ -14069,8 +14073,9 @@ def tbd_exports(path):
 	return out
 
 
-def lib_exports(cfg, path):
-	"""Symbols a library offers to a link.
+def lib_exports(cfg, path, sought=None):
+	"""Symbols a library offers to a link. With `sought', from `sought_names',
+    a shared object may answer with those alone.
 
     Unlike an object file, every name in a dynamic symbol table is exported,
     so the lowercase-is-local rule does not apply here -- glibc exports cos
@@ -14103,7 +14108,7 @@ def lib_exports(cfg, path):
 		return tbd_exports(path)
 	dyn = not path.endswith((".a", ".tbd")) and not macho_object(path)
 	if dyn:
-		names = elf_dynamic_exports(path)
+		names = elf_dynamic_exports(path, sought)
 		if names is not None:
 			return export_names(cfg, names)
 	cmd = [cfg.nm, "--defined-only", "--format=posix"]
@@ -14143,9 +14148,22 @@ def export_names(cfg, names):
 	return out
 
 
-def elf_dynamic_exports(path):
+def sought_names(wanted):
+	"""What a sweep looks for in string tables: the names as a string table ends them,
+    or None where reading whole tables costs less.
+
+    A sweep read 965,000 names out of 600 libraries to find the two a
+    small program wanted, 3 s of every first build. Looking for one name
+    through all 71 MB of their string tables takes 24 ms.
+    """
+	if len(wanted) > SOUGHT_NAMES_MAX:
+		return None
+	return [name.encode("utf-8", "replace") + b"\0" for name in wanted]
+
+
+def elf_dynamic_exports(path, sought=None):
 	"""Names an ELF shared object defines in its dynamic symbol table, or
-    None for anything else.
+    None for anything else. Given `sought', only those of them.
 
     What `nm -D --defined-only' lists, read with no process: the linker
     binds against `.dynsym' and nothing else, so this is the whole answer.
@@ -14189,9 +14207,27 @@ def elf_dynamic_exports(path):
 			strs = fh.read(strtab[5])
 	except (OSError, struct.error):
 		return None
+	count = len(syms) // entsize
+	entries = range(1, count)
+	if sought is not None and b"@" not in strs and b"__imp_" not in strs:
+		# Where each name begins, then the entries that begin there. Most
+		# libraries hold `printf' as a name they want themselves, so that
+		# the string is there says little. By substring, since a linker
+		# keeps `sin' as the tail of `asin'; `export_names' takes a name
+		# off `@' and `__imp_' too, which this would miss.
+		at = set()
+		for name in sought:
+			found = strs.find(name)
+			while found >= 0:
+				at.add(found)
+				found = strs.find(name, found + 1)
+		if not at:
+			return []
+		firsts = struct.iter_unpack(f"{end}I{entsize - 4}x", syms[:count * entsize])
+		entries = [i for i, (name,) in enumerate(firsts) if name in at]
 	sym = end + ("IBBHQQ" if wide else "IIIBBH")
 	out = []
-	for i in range(1, len(syms) // entsize):
+	for i in entries:
 		fields = struct.unpack_from(sym, syms, i * entsize)
 		if wide:
 			name, _info, _other, shndx = fields[:4]
@@ -14434,10 +14470,10 @@ def libc_interposed(closures, targets, exports):
 def find_providers(cfg, wanted, jobs, want_ident=None):
 	"""Which installed libraries define each of these symbols.
 
-    Scanned on demand rather than kept as a persistent index: the whole sweep
-    is about a second, only the wanted symbols are retained, and the answer is
-    cached per target against the external set, so a normal incremental build
-    never gets here at all. No index means no staleness.
+    Scanned on demand rather than kept as a persistent index: only the wanted
+    symbols are retained, and the answer is cached against the libraries, so
+    a build that asks for nothing new never gets here at all. No index means
+    no staleness.
     """
 	libs = {n: p for n, p in linkable_libs(lib_search_dirs(cfg)).items()
 	        if n not in INTERPOSER_LIBS}
@@ -14465,8 +14501,10 @@ def find_providers(cfg, wanted, jobs, want_ident=None):
 		every = {t for _, ts in per_lib for t in ts}
 		archives = [t for t in every if t.endswith(".a")]
 		others = sorted(every.difference(archives))
+		sought = sought_names(want)
 		exports = archive_exports(cfg, archives, jobs)
-		exports.update(zip(others, pool.map(lambda t: lib_exports(cfg, t), others)))
+		exports.update(zip(others, pool.map(
+			lambda t: lib_exports(cfg, t, sought), others)))
 
 	found = {}
 	for name, ts in per_lib:
@@ -15833,13 +15871,14 @@ def scan_providers(cfg, externals, cache, jobs, want_ident=None):
     Shared deliberately: a repo with four programs would otherwise scan the
     system four times over, and the sweep is the only expensive part of
     resolution. Cached against the union of the symbols and a stamp of the
-    library directories, so an ordinary incremental build never sweeps.
+    library directories, so an ordinary incremental build never sweeps, and
+    one that calls something new sweeps for that alone.
     """
 	want = sorted(externals)
 	if not want:
 		return {}, {}
-	key = sha("|".join(want) + "#" + libdir_signature(cfg)
-	          + "#" + str(want_ident))
+	sig = sha(libdir_signature(cfg) + "#" + str(want_ident))
+	key = sha("|".join(want) + "#" + sig)
 	store = cache.data.setdefault("providers", {})
 	if key in store:
 		# Moved to the end, so the trim below reads insertion order as
@@ -15849,13 +15888,26 @@ def scan_providers(cfg, externals, cache, jobs, want_ident=None):
 		ent = store.pop(key)
 		store[key] = ent
 		return ent["providers"], ent["paths"]
-	vinfo(f"resolving {len(want)} external symbol(s) against "
+	# What an earlier set asked of these same libraries is still so. The
+	# names nothing provides are kept with it, or each would be new again.
+	known, paths = {}, {}
+	for ent in store.values():
+		if ent.get("sig") == sig:
+			known.update(dict.fromkeys(ent["absent"], ()))
+			known.update(ent["providers"])
+			paths.update(ent["paths"])
+	new = [s for s in want if s not in known]
+	vinfo(f"resolving {len(new)} external symbol(s) against "
 	      f"{describe_identity(want_ident)} libraries in "
 	      f"{len(cfg.libdirs)} directory(ies)")
-	providers, libs = find_providers(cfg, want, jobs, want_ident)
-	paths = {n: p for n, p in libs.items()
-	         if any(n in v for v in providers.values())}
-	store[key] = {"providers": providers, "paths": paths}
+	found, libs = find_providers(cfg, new, jobs, want_ident)
+	known.update(found)
+	providers = {s: known[s] for s in want if known.get(s)}
+	paths.update(libs)
+	used = {n for v in providers.values() for n in v}
+	paths = {n: p for n, p in sorted(paths.items()) if n in used}
+	store[key] = {"sig": sig, "providers": providers, "paths": paths,
+	              "absent": [s for s in want if s not in providers]}
 	# Bounded, because nothing removed an entry and the key changes
 	# whenever the external symbol set, the library directories or the
 	# target identity do -- so every source added or removed left one
