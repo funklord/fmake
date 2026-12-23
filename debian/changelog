@@ -1,3 +1,20 @@
+fmake (1.01-019) unstable; urgency=medium
+
+  * Many more released programs and libraries build with no file of
+    fmake's: about two hundred from Debian's archive were tried.
+  * What a source asks for is written where one input in the tree gives it:
+    Wayland protocol headers, protobuf, GLib resources, marshallers and
+    enums, bison and flex, and the translations a Qt resource embeds.
+  * An error a program's own build would have prevented is answered with the
+    line of that build that says so, and the define or rule to declare.
+  * Programs of one name are told apart by their paths, and a source for
+    another system is left out by more of the ways its name says so.
+  * An ejected build runs the same generators; ninja install builds no
+    tests, and a make fragment writes its .pc file and moc flags in full.
+  * A test that did not build no longer stops the others from running.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Wed, 23 Dec 2026 23:54:37 +0100
+
 fmake (1.01-018) unstable; urgency=medium
 
   * What a static library itself needs is found and linked too, such as

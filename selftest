@@ -4894,7 +4894,9 @@ def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
 		      "tree's own build" in out,
 		      f"{name} passes the macro on line {line} and was not "
 		      f"quoted: {out}")
-		check("defines = ['APP_WORD=...']" in out,
+		# With its value where the file fixes it (section 717).
+		check("defines = ['APP_WORD=...']" in out
+		      or "defines = ['APP_WORD=\"hi\"']" in out,
 		      f"no remedy beside it: {out}")
 
 	for name, text in (
@@ -4908,7 +4910,7 @@ def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
 	# Two in one file, of which the build passes one.
 	t.write("main.c", "int main(void){ return APP_ONE + APP_TWO; }\n")
 	out = said_with("Makefile", "CFLAGS += -DAPP_TWO=2\n")
-	check("defines = ['APP_TWO=...']" in out,
+	check(re.search(r"defines = \['APP_TWO=(\.\.\.|2)'\]", out),
 	      f"the second undeclared name in a file was not answered, or the "
 	      f"first was: {out}")
 
@@ -17930,17 +17932,15 @@ def every_repeated_target_name_is_named_with_its_real_count(t):
     375's rule. Three roots are used for the count, because two cannot tell
     a hard-coded "two" from a correct one.
 
-    Each module directory has the same name under a different parent
-    (`m/a/test', `n/a/test'). Distinct modules, `a/test' beside `b/test',
-    are now named `a_same_test' and `b_same_test' (section 668), so they
-    no longer reach the refusal this case is about; the same module name
-    twice is a clash neither guess can settle."""
-	for d in ("m", "n", "p"):
-		t.write(f"{d}/a/test/same_test.c",
+    Programs are named by as much of their paths as tells them apart
+    (sections 668 and 721), so what still reaches this refusal is paths
+    that read the same joined: `m/a_b/test' and `m_a/b/test'."""
+	for d in ("m/a_b", "m_a/b", "m/a/b"):
+		t.write(f"{d}/test/same_test.c",
 		        '#include <stdio.h>\n'
 		        f'int main(void){{ puts("{d}"); return 0; }}\n')
-	t.write("m/d/test/other_test.c", "int main(void){ return 0; }\n")
-	t.write("n/d/test/other_test.c", "int main(void){ return 0; }\n")
+	t.write("n/d/e/test/other_test.c", "int main(void){ return 0; }\n")
+	t.write("n_d/e/test/other_test.c", "int main(void){ return 0; }\n")
 
 	r = t.fmake()
 	out = r.stdout + r.stderr
@@ -17959,13 +17959,13 @@ def every_repeated_target_name_is_named_with_its_real_count(t):
 	# other_test roots get named, which is "all but one of each".
 	t.write("fmake.toml", """
 [target.same_b]
-root = "n/a/test/same_test.c"
+root = "m_a/b/test/same_test.c"
 
 [target.same_c]
-root = "p/a/test/same_test.c"
+root = "m/a/b/test/same_test.c"
 
 [target.other_e]
-root = "n/d/test/other_test.c"
+root = "n_d/e/test/other_test.c"
 """)
 	# Through `test', because these are test programs and a plain build
 	# does not build them -- which is the convention, and is also how the
@@ -17993,7 +17993,7 @@ def programs_sharing_a_file_name_are_named_after_their_directories(t):
 	Three things are asserted by doing them: the two programs exist under
 	those names; the lines the warning prints, pasted verbatim, keep the
 	names and silence the warning; and a clash the directories cannot
-	settle -- both under a directory of one name -- is still refused.
+	settle -- two paths that read the same joined -- is still refused.
 	"""
 	t.write("probes/dbus-delivery/probe.c", "int main(void){ return 1; }\n")
 	t.write("probes/docked/probe.c", "int main(void){ return 2; }\n")
@@ -18023,12 +18023,12 @@ def programs_sharing_a_file_name_are_named_after_their_directories(t):
 
 	u = Tree("probe-same-dirs")
 	try:
-		u.write("x/same/probe.c", "int main(void){ return 0; }\n")
-		u.write("y/same/probe.c", "int main(void){ return 0; }\n")
+		u.write("x/y/same/probe.c", "int main(void){ return 0; }\n")
+		u.write("x_y/same/probe.c", "int main(void){ return 0; }\n")
 		r = u.fmake()
 		out = r.stdout + r.stderr
 		check(r.returncode != 0 and "2 targets are called 'probe'" in out,
-		      f"directories of one name settle nothing, so it refuses: "
+		      f"the paths read the same joined, so it refuses: "
 		      f"{out}")
 	finally:
 		u.cleanup()
@@ -43424,8 +43424,8 @@ def tests_sharing_a_name_in_per_module_test_directories_are_qualified(t):
 	lines that settle it.
 
 	The control: `a/test/x_test.c' and `src/a/test/x_test.c' would both
-	be `a_x_test' -- `src' is passed over as generic -- so the refusal
-	stands. (`a/test' beside `a/tests' is no control: their directory
+	be `a_x_test' -- `src' is passed over as generic -- so neither is, and
+	the whole path tells them apart (section 721). (`a/test' beside `a/tests' is no control: their directory
 	names differ, so section 629 names them `test' and `tests'.)"""
 	t.write("a/test/x_test.c", "int main(void){ return 0; }\n")
 	t.write("b/test/x_test.c", "int main(void){ return 0; }\n")
@@ -43447,9 +43447,10 @@ def tests_sharing_a_name_in_per_module_test_directories_are_qualified(t):
 	t.write("src/a/test/x_test.c", "int main(void){ return 0; }\n")
 	r = t.fmake("test")
 	out = r.stdout + r.stderr
-	check(r.returncode != 0 and "targets are called 'x_test'" in out,
-	      f"two tests under one module were given one qualified name "
-	      f"rather than refused: {out}")
+	check(r.returncode == 0 and "-> a_test_x_test" in out
+	      and "-> src_a_test_x_test" in out,
+	      f"two tests under one module were not told apart by their "
+	      f"paths: {out}")
 
 
 @case
@@ -47327,13 +47328,26 @@ def a_file_cannot_be_a_module_of_two_crates(t):
 	"""Section 3's ambiguity in another language. Nothing in the tree says
 	which crate the file belongs to, and compiling it into both gives two
 	copies of every symbol it defines -- so fmake refuses rather than
-	choosing, exactly as it does for two providers of one symbol."""
+	choosing, exactly as it does for two providers of one symbol.
+
+	The control is a program beside its library, both with the module:
+	rustc links the program from its own crate, so the copies never meet,
+	and Cargo builds it."""
 	if not shutil.which("rustc"):
 		raise Skip("rustc not installed")
-	t.write("lib.rs", "mod shared;\n")
-	t.write("main.rs", "mod shared;\nfn main() { println!(\"x\"); }\n")
 	t.write("shared.rs", "pub fn thing() -> i32 { 1 }\n")
+	t.write("lib.rs", "pub mod shared;\n")
+	t.write("main.rs", "mod shared;\n"
+	        "fn main() { println!(\"{}\", shared::thing()); }\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"a program and its library cannot share a module: "
+	      f"{r.stdout}{r.stderr}")
 
+	os.unlink(os.path.join(t.dir, "main.rs"))
+	os.unlink(os.path.join(t.dir, "lib.rs"))
+	for d in ("a", "b"):
+		t.write(f"{d}/lib.rs", '#[path = "../shared.rs"]\npub mod shared;\n')
 	r = t.fmake()
 	check(r.returncode != 0,
 	      f"a file in two crates should be refused: {r.stdout}")
@@ -49879,6 +49893,11 @@ def an_installed_header_brings_its_own_packages_directory(t):
 	        'int main(void) { return XftInit("") == 0; }\n')
 	r = t.fmake()
 	check(r.returncode == 0, f"did not build: {r.stdout}{r.stderr}")
+	# The eject reads the same store for modules, and what was kept there
+	# for this header is not one: it was a traceback.
+	r = t.fmake("--eject", "make")
+	check(r.returncode == 0 and "--cflags freetype2" in r.stdout,
+	      f"the eject does not ask pkg-config for freetype2: {r.stdout}{r.stderr}")
 
 
 @case
@@ -50886,6 +50905,32 @@ def a_missing_headers_writer_is_sought_where_it_is_asked_for(t):
 	      f"the template beside the header is not found: {out}")
 	check("configure:4 writes it" in out,
 	      f"what a configure writes itself is not found: {out}")
+
+
+@case
+def a_fragment_gives_moc_the_compilers_macros(t):
+	"""An ejected make-fragment asked for $(FM_CXX), which nothing sets, and
+	make read the dash of `-dM' as leave to ignore the error. moc ran
+	without __GNUC__ and a slot under it was left out, with no word."""
+	_need_qt()
+	if not _have_pkg("Qt6Core"):
+		raise Skip("Qt6Core not installed")
+	t.write("w.h", "#pragma once\n#include <QObject>\n"
+	        "class W : public QObject {\n\tQ_OBJECT\npublic slots:\n"
+	        "#ifdef __GNUC__\n\tvoid only_gcc();\n#endif\n};\n")
+	t.write("w.cpp", '#include "w.h"\nvoid W::only_gcc() {}\n')
+	t.write("main.cpp", '/** @target prog */\n#include "w.h"\n'
+	        "int main() { W w; return W::staticMetaObject.indexOfSlot("
+	        '"only_gcc()") < 0; }\n')
+	r = t.fmake("--eject", "make-fragment")
+	check(r.returncode == 0, f"--eject: {r.stderr}")
+	t.write("c.mk", r.stdout)
+	t.write("Makefile", "all:\ninclude c.mk\nall: fmake-all\n")
+	r = subprocess.run(["make"], cwd=t.dir, capture_output=True, text=True,
+	                   timeout=300)
+	check(r.returncode == 0, f"make: {r.stdout}{r.stderr}")
+	check(t.run("prog").returncode == 0,
+	      f"moc did not see __GNUC__: {r.stdout}{r.stderr}")
 
 
 # ---------------------------------------------------------------------------

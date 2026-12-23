@@ -52468,6 +52468,9 @@ builds of both. Eleven faults, most of them one name read two ways.
   naming no flag. The feature is read out of the compiler's own header, the
   flags are tried on the file, and `@cflags` for that file is what is said.
   Not added unasked: the program would then need the processor it names.
+- **A fragment's moc** ran without the compiler's macros, since it asked for
+  `$(FM_CXX)`, which nothing sets, and make read the dash of `-dM` as leave
+  to ignore the error. A slot under `#ifdef __GNUC__` was not there.
 - **A library's `root` beside its `sources`** was left out of it, so what
   only the root defines was looked for in installed libraries: bzip2's own
   libbz2.so linked the system's.
@@ -52487,7 +52490,8 @@ Cases `a_platform_after_a_hyphen_is_a_platform`,
 `a_module_may_be_in_a_program_and_its_library`,
 `a_rust_program_wanting_c_from_its_tree_is_told`,
 `a_libraries_root_is_in_it_beside_its_sources`,
-`an_ejected_install_builds_no_tests` and
+`an_ejected_install_builds_no_tests`,
+`a_fragment_gives_moc_the_compilers_macros` and
 `a_function_a_macro_heads_is_found`.
 
 ## 719. What a GTK program's build writes for it

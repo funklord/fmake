@@ -183,7 +183,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-018"
+VERSION     = "1.01-019"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -17244,8 +17244,10 @@ def deferred_modules(pkg, hdr_store, units, targets):
     the ones whose flags actually appear.
     """
 	named = set()
-	for entry in hdr_store.values():
-		if entry and entry[0]:
+	for key, entry in hdr_store.items():
+		# `paths_behind_header' keeps flags here rather than a module; the
+		# modules they came from have entries of their own.
+		if entry and entry[0] and "|behind|" not in key:
 			named.add(entry[0])
 	for u in units:
 		for group in u.ann.groups("pkg"):
@@ -27878,7 +27880,11 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 		a("")
 		a(f"{_predefs}:")
 		a(mkdir("$(@D)"))
-		a(f"\t$({P}CXX) -dM -E -x c++ /dev/null -o $@")
+		# Unprefixed in a fragment too, as in every compile rule: there is
+		# no FM_CXX, and the empty word left `-dM ...', whose dash make
+		# reads as `ignore errors'. The file was never written, and moc
+		# then ran without the compiler's macros, saying nothing.
+		a("\t$(CXX) -dM -E -x c++ /dev/null -o $@")
 		a("")
 		for j in moc_jobs:
 			# The headers the moc'd one includes are prerequisites, the
