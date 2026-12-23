@@ -80,9 +80,10 @@ from __attribute__((constructor)) is referenced by nothing, so the closure
 never reaches it. Such files must be named explicitly (--force-link), the
 same as they must be listed in a Makefile.
 
-Sources that do not exist yet -- flex, bison, protoc output -- are declared
-in fmake.toml and generated before the tree is scanned, so everything
-after treats them as ordinary files. A generator that is itself built from
+Sources that do not exist yet are generated before the tree is scanned, so
+everything after treats them as ordinary files: what bison, flex, protoc
+and wayland-scanner write where a source asks for it, and any other as
+fmake.toml declares. A generator that is itself built from
 the tree, as NetHack's makedefs is, names its target with `uses`; on a cross
 build it comes from [build-toolchain], since it has to run here rather than
 on the target.
@@ -2722,20 +2723,19 @@ class Conf:
 # ---------------------------------------------------------------------------
 # Generated sources
 #
-# A .c produced by flex, bison or protoc does not exist when the tree is
+# A .c produced by a generator does not exist when the tree is
 # scanned, so nothing downstream can see it: not the include graph, not the
 # closure, not the symbol tables. The fix is simply to run the generators
 # first. Everything after that treats the results as ordinary sources, which
 # is why this needs no second scanning pass -- the earlier guess that it would
 # was wrong.
 #
-# Declared in fmake.toml rather than inferred, because the command is not
-# recoverable from the file. A .y could be bison or byacc, with or without a
-# header, and guessing wrong produces a build that fails in a way nobody can
-# read.
+# Declared in fmake.toml, except where an include or a call names what is
+# wanted and the tool that writes it: wayland-scanner, protoc, lrelease, and
+# bison and flex for a grammar one of the sources needs (`grammar_rules').
 #
 #     [generate.parser]
-#     command = "bison -d -o $out $in"
+#     command = "bison --defines=src/parser.h -o src/parser.c $in"
 #     inputs  = ["src/parser.y"]
 #     outputs = ["src/parser.c", "src/parser.h"]
 #
@@ -4274,6 +4274,259 @@ def default_header_rules(root, conf, scans, hdrs, declared):
 				    "outputs": [os.path.join(DEFAULT_DIR, name)],
 				    "description": f"{name} from {source}",
 				    "inferred": True}
+	return rules
+
+
+GRAMMAR_DIR = os.path.join(STATE_DIR, "grammar")
+_GRAMMAR_CXX = {".yy", ".ypp", ".yxx", ".ll", ".lpp", ".lxx"}
+RE_GRAMMAR_CXX = re.compile(r'^%(?:language\s*"c\+\+"|skeleton\s*"[^"\n]*\.cc"'
+                            r"|option\b[^\n]*?\bc\+\+)", re.M | re.I)
+# The prefix a grammar gives its own names. One given on the command line,
+# automake's AM_YFLAGS, is in the build file and not seen here.
+RE_GRAMMAR_PREFIX = re.compile(
+    r'^%(?:define[ \t]+api\.prefix[ \t]*[{"]?|name-prefix[ \t]*=?[ \t]*"'
+    r'|option\b[^\n]*?\bprefix[ \t]*=[ \t]*")[ \t]*(\w+)', re.M)
+# Where the grammar names its own output, which both tools take over what
+# their command line says: such a file cannot be sent to GRAMMAR_DIR.
+RE_GRAMMAR_OUTPUT = re.compile(
+    r'^%(?:(output|defines|header)[ \t]*=?[ \t]*"([^"\n]+)"'
+    r'|option\b[^\n]*?\b(outfile|header-file|header)[ \t]*=[ \t]*"([^"\n]+)")',
+    re.M)
+# What a shipped parser or lexer says of itself. Its yylex arrives through
+# a macro, so the scan does not list it.
+RE_GENERATED_PARSER = re.compile(r"\bYY(?:BISON|BYACC)\b|\bFLEX_SCANNER\b")
+
+
+def _grammar_home(rel):
+	"""The tree directory of the grammar a file under GRAMMAR_DIR was
+	written from, or None for any other file. The layout below is the
+	tree's, so the path says it."""
+	head = GRAMMAR_DIR + os.sep
+	return os.path.dirname(rel[len(head):]) if rel.startswith(head) else None
+
+
+def _grammar_stems(rel, tool):
+	"""The stems bison or flex, or a build round them, gives what it writes."""
+	own = os.path.splitext(os.path.basename(rel))[0]
+	return ({own, own + ".tab", "y.tab"} if tool == "bison" else
+	        {own, own + ".yy", own + ".lex", "lex.yy"} if tool == "flex" else
+	        {own})
+
+
+def grammar_rules(root, conf, cfg, scans, srcs, hdrs, declared):
+	"""bison and flex rules for the grammars this tree's sources need.
+
+    A release usually ships what they write, and a checkout or a small
+    program does not: rc, cproto and cdecl stop at a missing y.tab.h. The
+    tree says what is wanted three ways, and a grammar with none of them
+    is left alone, an example or a data file whose name ends in `.y':
+
+      a file includes what it writes, `y.tab.h' or `parse.h' or, as cdecl
+      does, `cdgram.c' itself, and the include gives the output its name;
+      a source beside it, or any where it is the only one, says `yyparse',
+      or a function the grammar defines;
+      it holds main(), in a tree where nothing else does.
+
+    Nothing where the tree has the output already, which is the version
+    its author tested, nor where the grammar names its output itself. Two
+    grammars that define one yyparse are two programs' or a choice, and a
+    tree fmake builds from the rest of is not refused over them: neither
+    is written, and the advice where the build stops names them.
+
+    The files go below `.fmake/grammar' at the path of the grammar's own
+    directory, and are compiled as if they lay in it (`_grammar_home').
+    The grammar is named by its path in the tree and not $in, which is
+    absolute, for the #line directives.
+    """
+	told = {os.path.normpath(i) for r in declared.values()
+	        for i in r.get("inputs", ())}
+	have = {os.path.basename(f) for f in [*srcs, *hdrs]}
+	have |= {os.path.basename(o) for r in declared.values()
+	         for o in r.get("outputs", ())}
+	grams, count = {}, {"bison": 0, "flex": 0}
+	for rel, tool in _generator_inputs(root):
+		if (tool == "gperf" or exclude_by_pattern(conf, rel)
+		        or os.path.normpath(rel) in told):
+			continue
+		count[tool] += 1
+		stems, at = _grammar_stems(rel, tool), os.path.dirname(rel)
+		if any(os.path.dirname(f) == at
+		       and os.path.splitext(os.path.basename(f))[0] in stems
+		       for f in srcs):
+			continue
+		scan = scan_source(os.path.join(root, rel))
+		with open(os.path.join(root, rel), errors="replace") as fh:
+			text = fh.read()
+		if RE_GRAMMAR_OUTPUT.search(text):
+			continue
+		m = RE_GRAMMAR_PREFIX.search(text)
+		grams[rel] = {
+		    "tool": tool, "text": text, "scan": scan, "stems": stems,
+		    "at": at, "entry": (m.group(1) if m else "yy")
+		    + ("parse" if tool == "bison" else "lex"),
+		    "asked": {}, "who": set()}
+	if not grams:
+		return {}
+
+	texts, taken = {}, set()
+	mine = [r for r in scans if not r.startswith(STATE_DIR + os.sep)]
+	for rel in mine:
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				texts[rel] = fh.read()
+		except OSError:
+			texts[rel] = ""
+		if rel in srcs:
+			taken |= set(scans[rel].get("defs") or ())
+			for kind in RE_GENERATED_PARSER.findall(texts[rel])[:1]:
+				taken.add("yylex" if "FLEX" in kind else "yyparse")
+	common = {"main", "yyerror", "yylex", "yywrap", "yyparse"}
+	for g in grams.values():
+		g["words"] = {g["entry"]} | {
+		    d for d in g["scan"].get("defs") or ()
+		    if len(d) > 2 and d not in common and d not in taken}
+		if RE_GRAMMAR_CXX.search(g["text"]) and g["tool"] == "flex":
+			g["words"].add("yyFlexLexer")
+		g["re"] = re.compile(r"\b(?:" + "|".join(
+		    map(re.escape, sorted(g["words"]))) + r")\b")
+
+	def named_by(rel, name, kind):
+		"""The grammars an include could mean the output of."""
+		stem, ext = os.path.splitext(os.path.basename(name))
+		if (os.path.basename(name) in have or name.startswith("/")
+		        or ext not in HDR_EXTS and ext not in SRC_EXTS
+		        or kind == "<" and toolchain_owns_header(cfg, name)):
+			return []
+		hits = [r for r, g in grams.items() if stem in g["stems"]]
+		at = os.path.normpath(os.path.join(os.path.dirname(rel),
+		                                   os.path.dirname(name)))
+		near = [r for r in hits
+		        if os.path.normpath(grams[r]["at"] or ".") == at]
+		sub_ = os.path.dirname(name)
+		hits = near or [r for r in hits if not sub_ or
+		                ("/" + grams[r]["at"]).endswith("/" + sub_)]
+		if ext in HDR_EXTS and len(hits) > 1:
+			# foo.h beside foo.y and foo.l is the parser's.
+			hits = [r for r in hits
+			        if grams[r]["tool"] == "bison"] or hits
+		return hits
+
+	need, todo = [], [(r, texts[r], scans[r].get("incs") or ()) for r in mine]
+	if not any(scans[r].get("has_main") for r in mine if r in srcs):
+		for rel, g in grams.items():
+			if g["scan"].get("has_main"):
+				need.append(rel)
+				todo.append((rel, g["text"], g["scan"].get("incs") or ()))
+	while todo:                 # a grammar joins it once at most
+		rel, text, incs = todo.pop(0)
+		found = []
+		for kind, name, _line in incs:
+			hits = named_by(rel, name, kind)
+			if len(hits) == 1 and hits[0] != rel:
+				grams[hits[0]]["asked"][os.path.basename(name)] = rel
+				found.append(hits[0])
+		for r, g in grams.items():
+			if (r != rel and (g["at"] == os.path.dirname(rel)
+			                  or count[g["tool"]] == 1)
+			        and g["re"].search(text)):
+				found.append(r)
+		for r in found:
+			grams[r]["who"].add(rel)
+			if r not in need:
+				need.append(r)
+				todo.append((r, grams[r]["text"],
+				             grams[r]["scan"].get("incs") or ()))
+
+	# Two that define one name, or one the tree's own source defines.
+	entries = [grams[r]["entry"] for r in need]
+	kept = []
+	for r in need:
+		g = grams[r]
+		lexed = g["tool"] == "flex" and any(
+		    g["entry"] in (grams[o]["scan"].get("defs") or ())
+		    for o in need if o != r)
+		forms = [n for n in g["asked"] if os.path.splitext(n)[1] in HDR_EXTS]
+		if (entries.count(g["entry"]) == 1 and g["entry"] not in taken
+		        and not lexed and len(forms) < 2
+		        and len(g["asked"]) - len(forms) < 2):
+			kept.append(r)
+	# And one that includes what a grammar left out would have written: it
+	# would only be a second thing that does not compile.
+	while True:
+		lost = [r for r in kept
+		        if any(hits and not (len(hits) == 1 and hits[0] in kept + [r])
+		               for kind, name, _l in grams[r]["scan"].get("incs") or ()
+		               for hits in [named_by(r, name, kind)])]
+		if not lost:
+			break
+		kept = [r for r in kept if r not in lost]
+	if not kept:
+		return {}
+	for r in sorted(kept):
+		tool = grams[r]["tool"]
+		if not shutil.which(tool):
+			who = next(iter(sorted(grams[r]["who"],
+			                       key=lambda w: (w not in srcs, w))), r)
+			warn(f"{who} needs what {tool} writes from {r}, and {tool} is "
+			     f"not installed (Debian's {tool})")
+			return {}
+
+	# C++ where the grammar says so, or the sources that use it all are.
+	# One answer for a directory: a parser and its lexer call each other.
+	cxx = {}
+	for r in kept:
+		g = grams[r]
+		users = ([w for w in g["who"] if w in srcs]
+		         or [f for f in mine if f in srcs
+		             and os.path.dirname(f) == g["at"]]
+		         or [f for f in mine if f in srcs])
+		cxx[g["at"]] = cxx.get(g["at"]) or (
+		    os.path.splitext(r)[1] in _GRAMMAR_CXX
+		    or bool(RE_GRAMMAR_CXX.search(g["text"]))
+		    or any(os.path.splitext(n)[1] in (".hh", ".hpp", ".hxx", ".h++")
+		           for n in g["asked"])
+		    or bool(users) and all(
+		        LANGS[os.path.splitext(w)[1]].cxx for w in users))
+
+	rules = {}
+	for r in sorted(kept):
+		g = grams[r]
+		asked = sorted(g["asked"])
+		header = next((n for n in asked
+		               if os.path.splitext(n)[1] in HDR_EXTS), None)
+		code = next((n for n in asked if n != header), None)
+		own = os.path.splitext(os.path.basename(r))[0]
+		if code is None and g["scan"].get("has_main"):
+			# The program is named after its file: calc, not calc.tab.
+			code = own + (".cc" if cxx[g["at"]] else ".c")
+		elif code is None:
+			code = (os.path.splitext(header)[0]
+			        if header and g["tool"] == "bison" else
+			        own + (".tab" if g["tool"] == "bison" else ".yy")) + (
+			    ".cc" if cxx[g["at"]] else ".c")
+		into = os.path.join(GRAMMAR_DIR, g["at"])
+		outs = [os.path.join(into, n) for n in (code, header) if n]
+		words = [g["tool"]]
+		if g["tool"] == "bison":
+			# What automake's $(YACC) is, for the names yacc gives. Not
+			# its complaints that the grammar is bison's.
+			if code.startswith("y.tab."):
+				words += ["-y", "-Wno-yacc"]
+			if header:
+				words.append("--defines=" + outs[1])
+			# bison's C++ parsers write their locations beside them.
+			if (re.search(r'^%(?:language\s*"c\+\+"|skeleton\s*"[^"\n]*\.cc")',
+			              g["text"], re.M | re.I)
+			        and re.search(r"^%locations\b", g["text"], re.M)
+			        and "api.location." not in g["text"]):
+				outs.append(os.path.join(into, "location.hh"))
+		elif header:
+			words.append("--header-file=" + outs[1])
+		words += ["-o", outs[0], r]
+		rules[f"grammar {r}"] = {
+		    "inputs": [r], "outputs": outs,
+		    "command": " ".join(map(shlex.quote, words)),
+		    "description": f"{code} from {r}", "inferred": True}
 	return rules
 
 
@@ -7550,8 +7803,9 @@ def included_sources(srcs, hdrs, scans):
 	out = {}
 	for rel in list(srcs) + list(hdrs):
 		scan = scans.get(rel)
-		if not scan or (rel in srcset and scan.get("has_main")):
+		if not scan:
 			continue
+		is_main = rel in srcset and scan.get("has_main")
 		iface = scan.get("modiface") or ()
 		if iface and not imported.intersection(iface):
 			continue
@@ -7559,7 +7813,10 @@ def included_sources(srcs, hdrs, scans):
 			if os.path.splitext(name)[1] not in SRC_EXTS:
 				continue
 			hit = None
-			for cand in (os.path.join(os.path.dirname(rel), name), name):
+			home = _grammar_home(rel)
+			for cand in (os.path.join(os.path.dirname(rel), name), name,
+			             os.path.join(GRAMMAR_DIR, os.path.dirname(rel)
+			                          if home is None else home, name)):
 				cand = os.path.normpath(cand)
 				if cand in srcset:
 					hit = cand
@@ -7569,6 +7826,10 @@ def included_sources(srcs, hdrs, scans):
 				ends = [s for s in srcs if ("/" + s).endswith(tail)]
 				if len(ends) == 1:
 					hit = ends[0]
+			# What a grammar became and the program includes was written
+			# for that include, as cdecl.c's "cdgram.c" is.
+			if is_main and (hit is None or _grammar_home(hit) is None):
+				continue
 			# A program is never somebody's fragment: losing one silently
 			# is worse than the compile error a stray include gives.
 			if hit and hit != rel and not scans.get(hit, {}).get("has_main"):
@@ -8153,10 +8414,23 @@ class Project:
 			if hit is not None:
 				self.external[hit] = True
 				return None
-		base = os.path.dirname(from_rel)
+		# What a grammar became is read as if it lay beside the grammar,
+		# and what lies beside a file includes what its grammar became.
+		base = _grammar_home(from_rel)
+		if base is None:
+			base = os.path.dirname(from_rel)
+		cand = os.path.normpath(os.path.join(GRAMMAR_DIR, base, inc_name))
+		if cand in self.hdr_by_name.get(os.path.basename(cand), []):
+			return cand         # `grammar_flags' puts it on the path
 		cand = os.path.normpath(os.path.join(base, inc_name))
-		if cand in self.hdr_by_name.get(os.path.basename(cand), []) or \
-		   os.path.isfile(os.path.join(self.root, cand)):
+		# <ae.h> written in adapters/ae.h is the library that header
+		# adapts and never the header itself. Answered with itself, it put
+		# -Iadapters on every line, and hiredis's adapters/poll.h was then
+		# what its net.c got for <poll.h>.
+		if kind == "<" and cand == os.path.normpath(from_rel):
+			cand = None
+		if cand and cand in self.hdr_by_name.get(os.path.basename(cand), []) or \
+		   cand and os.path.isfile(os.path.join(self.root, cand)):
 			if kind == "<":
 				self._note_incdir(self.incdir_for(cand, inc_name),
 				                  inc_name, from_rel)
@@ -11358,6 +11632,113 @@ def _template_elsewhere(name, root):
 	return found[0] if len(found) == 1 else None
 
 
+# What bison, flex and gperf read. An extension is not enough: `.l' is
+# PicoLisp's too, and `.y' a data file's. All three grammars have a line
+# holding only `%%', which is what `_generator_inputs' asks for.
+_GENERATOR_EXTS = {".y": "bison", ".yy": "bison", ".ypp": "bison",
+                   ".yxx": "bison", ".l": "flex", ".ll": "flex",
+                   ".lpp": "flex", ".lxx": "flex", ".gperf": "gperf"}
+RE_GENERATOR_RULES = re.compile(r"^%%[ \t]*\r?$", re.M)
+# The names a parser or a lexer defines unless its grammar renames them,
+# as a C symbol or inside a mangled one (`_Z7yyparsev').
+RE_YACC_SYMBOL = re.compile(r"(?<![A-Za-z_])yy(?:parse|debug|nerrs|char)"
+                            r"(?![A-Z_])")
+RE_LEX_SYMBOL = re.compile(
+    r"(?<![A-Za-z_])yy(?:lex|in|out|text|leng|lineno|restart|terminate"
+    r"|[gs]et_\w+|_flex_debug|_\w+_(?:buffer|state|string|bytes))(?![A-Z_])")
+
+
+def _generator_inputs(root):
+	"""[(path, tool)] for the bison, flex and gperf files in the tree."""
+	out = []
+	for dirpath, _dirs, names in _walk(root):
+		for f in names:
+			tool = _GENERATOR_EXTS.get(os.path.splitext(f)[1])
+			path = os.path.join(dirpath, f)
+			if not tool or not os.path.isfile(path):
+				continue
+			try:
+				with open(path, errors="replace") as fh:
+					if not RE_GENERATOR_RULES.search(fh.read(4 << 20)):
+						continue
+			except OSError:
+				continue
+			out.append((os.path.relpath(path, root).replace(os.sep, "/"),
+			            tool))
+	return sorted(out)
+
+
+def _generator_stanza(root, rel, tool, out, header=None):
+	"""The [generate.*] lines that make `out', and `header', from `rel'."""
+	try:
+		with open(os.path.join(root, rel), errors="replace") as fh:
+			named = {m[0] or m[2]: m[1] or m[3]
+			         for m in RE_GRAMMAR_OUTPUT.findall(fh.read())}
+	except OSError:
+		named = {}
+	if named and tool != "gperf":
+		# Its own names win over the command line's, from where it runs.
+		out = named.get("output") or named.get("outfile") or out
+		header = next((v for k, v in named.items()
+		               if k in ("defines", "header", "header-file")), None)
+		cmd = f"{tool} $in" if len(named) > 1 or not header else (
+		    f"{tool} -o {out} $in")
+	elif tool == "bison":
+		# -y for the names yacc gives, and without it bison means the
+		# same grammar with its own extensions. `--defines=' because -d
+		# would call a C++ parser's header .hh whatever was included. The
+		# file is named, as `$out' is every output and bison takes one.
+		cmd = "bison " + ("-y " if out.endswith("y.tab.c") else "") + (
+		    f"--defines={header} " if header else "") + f"-o {out} $in"
+	elif tool == "flex":
+		cmd = ("flex " + (f"--header-file={header} " if header else "")
+		       + f"-o {out} $in")
+	else:
+		cmd = f"gperf --output-file={out} $in"
+	outs = ", ".join(f'"{o}"' for o in (out, header) if o)
+	stem = re.sub(r"\W", "_", os.path.splitext(os.path.basename(rel))[0])
+	return (f"[generate.{stem}_{tool}]", f"   command = \"{cmd}\"",
+	        f"   inputs  = [\"{rel}\"]", f"   outputs = [{outs}]")
+
+
+def _grammar_writes(name, root, blame):
+	"""(inputs, stanza) for a missing file a parser generator writes, or None.
+
+    `y.tab.h' is what yacc calls the header it writes, whatever the grammar
+    is called, and `parse.h' beside a `parse.y' is bison's and automake's.
+    Neither is in a package. automake writes both rules itself, so a
+    release's Makefile.am has no line `_tree_build_writes' could find, and
+    rc and cproto were told to install them.
+
+    One grammar in the directory of the file that wanted it answers before
+    the rest of the tree. Several leave the stanza out: which one is the
+    tree's to say.
+    """
+	base = os.path.basename(name)
+	stem, ext = os.path.splitext(base)
+	is_header = ext in HDR_EXTS
+	if not is_header and ext not in SRC_EXTS:
+		return None
+	hits = []
+	for rel, tool in _generator_inputs(root):
+		if stem in _grammar_stems(rel, tool):
+			hits.append((rel, tool))
+	near = [h for h in hits
+	        if os.path.dirname(h[0]) == os.path.dirname(blame or "")]
+	hits = near or hits
+	if not hits:
+		return None
+	if len(hits) > 1:
+		return [r for r, _t in hits], ()
+	rel, tool = hits[0]
+	at = os.path.join(os.path.dirname(rel), base).replace(os.sep, "/")
+	if not is_header or tool == "gperf":
+		return [rel], _generator_stanza(root, rel, tool, at)
+	src = os.path.splitext(at)[0] + (
+	    ".c" if os.path.splitext(rel)[1] in (".y", ".l") else ".cc")
+	return [rel], _generator_stanza(root, rel, tool, src, at)
+
+
 _ARCH_CHECKED = set()
 # Said once per name rather than once per object, for the same reason
 # `_ARCH_CHECKED' exists: a line repeated per translation unit reads as
@@ -12877,10 +13258,23 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 						# What the build says it writes is the better answer
 						# where there is one: srecord/config.h.in, and jq's
 						# src/builtin.inc, which the root's Makefile.am makes.
-						_own_dir = (None if _outside
+						_grammar = (None if _outside else
+						            _grammar_writes(miss, root, blame))
+						_own_dir = (None if _outside or _grammar
 						            or _tree_build_writes(miss, root, blame) else
 						            _tree_directory_of(miss, root, blame, cfg))
-						if _own_dir:
+						if _grammar:
+							_gin, _gsay = _grammar
+							note(f"{os.path.basename(miss)} is what a "
+							     f"generator writes from "
+							     f"{' or '.join(_gin[:3])}, in this tree, "
+							     f"and not a package to install"
+							     + (f": in {CONF_FILE}," if _gsay else
+							        f"; a [generate] rule in {CONF_FILE} "
+							        f"says which"))
+							for _gline in _gsay:
+								note(f"   {_gline}")
+						elif _own_dir:
 							note(f"{_own_dir}/ is a directory of this tree "
 							     f"and holds no {os.path.basename(miss)}: a "
 							     f"file the tree's own build writes, or one "
@@ -12927,6 +13321,9 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 							note(f"[project] exclude keeps the header itself "
 							     f"from being read, which is what a platform "
 							     f"header needs when moc or a scan reaches it")
+						elif os.path.splitext(blame)[1] in _GENERATOR_EXTS:
+							note(f"[project] exclude keeps a grammar this "
+							     f"build should not use from being read")
 						else:
 							note(f"if {blame} belongs to another platform, "
 							     f"@os NAME or @arch NAME keeps it out of "
@@ -16885,6 +17282,10 @@ def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
 		deps = opened.get(u.rel)
 		if deps is None:
 			continue
+		# bison's skeleton asks for <limits.h> and more under conditions
+		# of its own, which are nobody's switch in this tree.
+		if _grammar_home(u.rel) is not None:
+			continue
 		guards = u.scan.get("inc_guards") or {}
 		for kind, name, line in (u.scan.get("incs") or []):
 			if kind != "<":
@@ -19496,7 +19897,14 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	                 + [h for h in hdrs if h in scans]},
 	    hdrs, _declared)
 	conf.inferred_rules.update(_defaults)
+	conf.inferred_rules.update(grammar_rules(
+	    root, conf, cfg, {r: scans[r] for r in _compiled
+	                      + [h for h in hdrs if h in scans]},
+	    srcs, hdrs, _declared))
 	if not args.dry_run:
+		prune_generated(root, GRAMMAR_DIR,
+		                [o for r in conf.inferred_rules.values()
+		                 for o in r["outputs"]])
 		prune_generated(root, DEFAULT_DIR,
 		                [o for r in _defaults.values() for o in r["outputs"]])
 		prune_generated(root, GLIB_DIR,
@@ -19532,8 +19940,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		hdrs.sort()
 		scan_all(srcs + hdrs)
 
+	# Not a grammar's: two directories may each have a y.tab.h, so each
+	# file gets the one it means (`grammar_flags').
 	gen_dirs = sorted({os.path.dirname(g) for g in generated
-	                   if os.path.splitext(g)[1] in HDR_EXTS})
+	                   if os.path.splitext(g)[1] in HDR_EXTS
+	                   and _grammar_home(g) is None})
+	grammar_outs = [g for g in generated if _grammar_home(g) is not None]
 	if not srcs:
 		die("no C, C++, assembly or Rust source files found here")
 
@@ -19991,7 +20403,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# than derived from the paths: the plans are what actually decided,
 	# and a rule guessing `moc_x.cpp' came from `x.h' is wrong for the
 	# `Q_OBJECT in a .cpp' shape and for anything ejected elsewhere.
-	generated_from = {}
+	generated_from = {
+	    out: rule["inputs"][0] for rule in conf.inferred_rules.values()
+	    for out in rule["outputs"] if _grammar_home(out) is not None}
 	for job in ui_jobs:
 		generated_from[job["out"]] = job["src"]
 	for job in qrc_jobs:
@@ -21718,6 +22132,55 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		return ["-iquote" + os.path.join(root, at)
 		        for at in sorted({a for a, _r in got.values()})]
 
+	def grammar_flags(u):
+		"""The include flags a unit needs for what bison and flex wrote.
+
+        A file they wrote gets its grammar's directory, where the
+        grammar's own includes are written from. A file that includes one
+        gets the directory of the one beside its own, or of the only one
+        with that name: in front of the tree's by -iquote, and by -I for
+        mawk's <parse.h>.
+        """
+		if not grammar_outs:
+			return []
+		quote, plain = [], []
+		saved = proj.incdirs, proj.incdir_why
+		proj.incdirs, proj.incdir_why = set(), dict(saved[1])
+		try:
+			todo, seen = [u.rel], set()
+			while todo:
+				rel = todo.pop()
+				if rel in seen:
+					continue
+				seen.add(rel)
+				home = _grammar_home(rel)
+				if home is not None:
+					quote.append(home)
+				else:
+					home = os.path.dirname(rel)
+				todo += proj.reachable_headers([rel])
+				for _k, name, _l in scans.get(rel, {}).get("incs") or ():
+					cand = os.path.normpath(
+					    os.path.join(GRAMMAR_DIR, home, name))
+					if cand in grammar_outs:
+						at = os.path.normpath(os.path.join(GRAMMAR_DIR, home))
+					else:
+						ends = [o for o in grammar_outs
+						        if o.endswith(os.sep + os.path.normpath(name))]
+						if len(ends) != 1 or os.path.isfile(
+						        os.path.join(root, home, name)):
+							continue
+						cand = ends[0]
+						at = include_root_for(cand, name)
+					plain.append(at)
+					todo.append(cand)
+		finally:
+			proj.incdirs, proj.incdir_why = saved
+		plain = list(dict.fromkeys(plain))
+		return (["-iquote" + os.path.join(root, d) if d else "-iquote" + root
+		         for d in dict.fromkeys(plain + quote)]
+		        + ["-I" + os.path.join(root, d) for d in plain])
+
 	def own_flags(u):
 		"""The compile flags a TU asked for, plus any fmake owes it.
 
@@ -21768,8 +22231,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# `-std=' the later wins, so an annotation still overrides a
 		# directory, which is what locality asks for.
 		return (own_quote.get(in_vendor(u.rel, vendored), [])
-		        + dir_flags_for(u.rel, dir_confs)
+		        + dir_flags_for(u.rel if _grammar_home(u.rel) is None else
+		                        os.path.relpath(u.rel, GRAMMAR_DIR), dir_confs)
 		        + unit_cflags(u, pkg, hdr_store, pkg_sig)
+		        + grammar_flags(u)
 		        + moc_own.get(u.rel, [])
 		        + beside_ui_flags(u)
 		        + widened_incdirs(u))
@@ -25230,6 +25695,37 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 						if where and not os.path.exists(where):
 							gone_libs.setdefault(sym, set()).add(
 							    (stem, where))
+		# And a grammar whose generator nobody ran, by the names yacc and
+		# lex give what they write. Only a grammar no [generate] rule
+		# reads, and only where one file can be the source: two lexers
+		# each define a yylex, and which was meant is not here to read.
+		ungenerated, several = [], []
+		if unprovided:
+			_told = {os.path.normpath(i) for r in
+			         all_generate_rules(root, conf, srcs, scans).values()
+			         for i in r.get("inputs") or ()}
+			_left = [g for g in _generator_inputs(root)
+			         if os.path.normpath(g[0]) not in _told]
+			# What a grammar defines in its own code, read as any source
+			# is: cproto's process_file is in grammar.y.
+			for tool, pat in (("bison", RE_YACC_SYMBOL),
+			                  ("flex", RE_LEX_SYMBOL)):
+				_of = [r for r, t in _left if t == tool]
+				_syms = {s for s in unprovided if pat.search(s)}
+				if _syms and len(_of) > 1:
+					several.append((_of, tool, _syms))
+			_owns = {r: set(scan_source(os.path.join(root, r))["defs"])
+			         for r, _t in _left}
+			for rel, tool in _left:
+				pat = {"bison": RE_YACC_SYMBOL,
+				       "flex": RE_LEX_SYMBOL}.get(tool)
+				alone = sum(t == tool for _r, t in _left) == 1
+				syms = {s for s in unprovided
+				        if pat and alone and pat.search(s)
+				        or [r for r in _owns if symbol_tokens(s) & _owns[r]]
+				        == [rel]}
+				if syms:
+					ungenerated.append((rel, tool, syms))
 		# Three endings, because there are three causes and only one of them
 		# is a missing library. Offering --ldflags for a meta-object this
 		# tree was supposed to generate sends the reader to install
@@ -25310,6 +25806,32 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					note(f"    and {held} more that exported it")
 			note("so a library has been uninstalled, or a search path has "
 			     "changed -- install it again, or name it with --ldflags")
+		elif ungenerated or several:
+			for rels, tool, syms in several:
+				note(f"{sorted(syms)[0]} is what {tool} writes from "
+				     f"{' or '.join(rels[:3])}"
+				     + (" or another" if len(rels) > 3 else "")
+				     + f", in this tree: which one a program means is not "
+				       f"in the sources, and a [generate] rule in "
+				       f"{CONF_FILE} says it")
+			# The generator that has not run, named: `yyparse' with a
+			# grammar in the tree is no library's.
+			for rel, tool, syms in ungenerated:
+				shown, held = capped(sorted(syms), 3)
+				note(f"{', '.join(shown)}{f' and {held} more' if held else ''}"
+				     f" {'is' if len(syms) == 1 else 'are'} what {tool} "
+				     f"writes from {rel}, in this tree, and nothing here "
+				     f"runs it. In {CONF_FILE}:")
+				for line in _generator_stanza(
+				        root, rel, tool, os.path.splitext(rel)[0]
+				        + (".c" if os.path.splitext(rel)[1] in (".y", ".l")
+				           else ".cc")):
+					note(f"   {line}")
+			if unprovided - set().union(*(s for _r, _t, s
+			                                 in ungenerated + several)):
+				note("no library here exports the rest, and nothing in this "
+				     "tree appears to define them either: --ldflags names a "
+				     "library this build has not been told about")
 		elif unprovided:
 			# Both explanations, because fmake has ruled out neither and
 			# saying only the first is what sent one project looking for a
@@ -25477,7 +25999,7 @@ def _sub_stamp(path):
 EJECT_GENDIRS = ((MOC_DIR, "moc"), (UI_DIR, "ui"), (QRC_DIR, "qrc"),
                  (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"),
                  (PROTOBUF_DIR, "protobuf"), (GLIB_DIR, "glib"),
-                 (DEFAULT_DIR, "default"))
+                 (DEFAULT_DIR, "default"), (GRAMMAR_DIR, "grammar"))
 
 
 def _ejected_rule(rule):

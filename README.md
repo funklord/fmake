@@ -313,6 +313,7 @@ is not in the sources.
 | Protocol Buffers: `.pb.h` and `.pb.cc` | **Almost always** — `x.pb.h` names `x.proto` in the tree, and protoc writes both | `[generate.*]` where the header has another name |
 | Wayland: protocol headers and their code | **Almost always** — `NAME-client-protocol.h` names `NAME.xml`, in the tree or installed, and wayland-scanner writes it | `[generate.*]` where the header has another name |
 | GLib: a `.gresource.xml`, and `x-marshal.h` from `x-marshal.list` | **Almost always** — a program opens a path the XML declares, or includes the header, and glib-compile-resources or glib-genmarshal writes it | `[generate.*]` for gdbus-codegen, or where the header has another name |
+| bison and flex: a parser and its lexer | **Almost always** — a source includes `y.tab.h` or `parse.h`, or calls `yyparse`, and one grammar in the tree is what gives it; output the tree ships is used instead | `[generate.*]` where two grammars could, or the grammar names its own output |
 | `config.h` from `config.def.h` | **Always** — where a source includes it and there is none yet | a `config.h` of your own |
 | situ: which schemas to compile | **Always** — a source includes the header a schema would write | `[situ] flags` for the rung |
 | Vendored submodules | **Always** — `.gitmodules`, fetched before the tree is read | `--no-submodules` declines it |
@@ -1739,7 +1740,8 @@ under `DEBUG`. That is what makes it able to override a file's own
 replaces them too. Only `[project] cflags` in `fmake.toml` **adds** — with
 it, `-Wall` builds with `-Os -Wall`.
 
-**Generated headers other than `ui_*.h`, Wayland's, protobuf's and GLib's.** A header produced by your own
+**Generated headers other than `ui_*.h`, Wayland's, protobuf's, GLib's and
+bison's.** A header produced by your own
 generator has to be declared with a `[generate.*]` rule or a pattern rule in
 `fmake.mk`; the include scan cannot follow what does not exist yet.
 

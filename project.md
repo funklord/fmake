@@ -769,6 +769,7 @@ that had been green about nothing for five commits ·
 [717. What a daemon's and a terminal's tree say of themselves](#717-what-a-daemons-and-a-terminals-tree-say-of-themselves)
 [718. Names that say more than one thing](#718-names-that-say-more-than-one-thing)
 [719. What a GTK program's build writes for it](#719-what-a-gtk-programs-build-writes-for-it)
+[720. bison and flex, where a source asks](#720-bison-and-flex-where-a-source-asks)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -1501,7 +1502,7 @@ symbol handling.
 
 ```toml
 [generate.parser]
-command = "bison -d -o $out $in"
+command = "bison --defines=src/parser.h -o src/parser.c $in"
 inputs  = ["src/parser.y"]
 outputs = ["src/parser.c", "src/parser.h"]
 
@@ -52437,7 +52438,8 @@ builds of both. Eleven faults, most of them one name read two ways.
 
 - **A platform after a hyphen.** ninja's `subprocess-win32.cc` and tmux's
   `osdep-darwin.c` were portable to fmake, which split a name at underscores
-  only, and so was BLAKE3's `_windows_gnu.S`, with the toolchain after the
+  only. An OS and not an architecture: binutils' `aarch64-dis.c` is about
+  that one and built on any. So was BLAKE3's `_windows_gnu.S`, with the toolchain after the
   system. Each defined a second copy of what the right file has.
 - **Another system's `config.h`.** vbindiff has a template at its root and
   a `win32/config.h` written by hand, which was the only one of that name.
@@ -52534,3 +52536,31 @@ Cases `of_packages_sharing_a_directory_the_headers_own_is_used`,
 `a_protocol_header_wlroots_wants_is_written`,
 `an_old_autoconf_version_is_quoted_from_its_line` and
 `a_function_in_a_flex_file_is_not_defined_nowhere`.
+
+## 720. bison and flex, where a source asks
+
+The comment over the declared generators said a grammar's command cannot be
+known: bison or byacc, with a header or without. It is so for a grammar
+alone. Where a source includes `y.tab.h` or calls `yyparse`, the name wanted
+and the one grammar that could give it are both in the tree, as for
+`x-client-protocol.h` (section 695). rc, cproto, cdecl and sc, which ship
+their grammar and not its output, stopped with advice to install a package.
+
+`grammar_rules` writes what is wanted three ways: a file includes the
+output, which gives it its name; a source beside the grammar, or any where
+it is the only one, names its entry point or a function it defines; or the
+grammar holds the tree's only `main()`. The output lies under
+`.fmake/grammar` at the grammar's own path, and is compiled as if it lay
+beside it, so two directories may each have a `y.tab.h`. An ejected build
+runs bison and flex itself.
+
+**Nothing is written** where the tree ships the output, which its author
+tested; where two grammars define one `yyparse`; where a lexer needs a
+grammar that was left out; or where the grammar names its own output, which
+both tools take over the command line. Those are answered with the grammar's
+name and, where there is one, the rule to declare.
+
+A `-p` prefix that only a Makefile passes is not seen. byacc's own dialect
+is not told apart from bison's.
+
+Case `a_grammar_a_source_asks_for_is_generated`.

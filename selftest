@@ -50362,6 +50362,109 @@ def a_function_a_macro_heads_is_found(t):
 	check(r.returncode == 0, f"did not link: {r.stdout}{r.stderr}")
 
 
+@case
+def a_grammar_a_source_asks_for_is_generated(t):
+	"""A release ships what bison and flex wrote; a checkout does not, and
+	rc, cproto and sc stopped at a missing y.tab.h. The include names the
+	header, and the only grammar in its directory is what it is written
+	from. The lexer is reached only through the parser's yylex.
+
+	The grammar's code includes "node.h" from beside the grammar, so what
+	was written has to be compiled as if it lay there, and src/main.c is in
+	another directory than the header it includes.
+
+	The controls: a grammar nothing asks for is left alone, a PicoLisp `.l'
+	is no grammar, two grammars that could each be the y.tab.h are not
+	chosen between, and a parser the tree ships is used."""
+	for tool in ("bison", "flex", "make"):
+		if not shutil.which(tool):
+			raise Skip(f"{tool} not installed")
+	main = ("#include <stdio.h>\n#include \"y.tab.h\"\n"
+	        "int yyparse(void);\nint total;\n"
+	        "void yyerror(const char *s) { fprintf(stderr, \"%s\\n\", s); }\n"
+	        "int main(void)\n{\n\tint bad = yyparse() || NUM < 0;\n"
+	        "\tprintf(\"%d\\n\", total);\n\treturn bad;\n}\n")
+	grammar = ("%{\n#include \"node.h\"\nint yylex(void);\n"
+	           "void yyerror(const char *);\n%}\n%token NUM\n%%\n"
+	           "sum: | sum NUM { total += $2; } ;\n")
+	t.write("src/main.c", main)
+	t.write("parser/node.h", "extern int total;\n")
+	t.write("parser/parse.y", grammar)
+	t.write("parser/lex.l", "%{\n#include <stdlib.h>\n#include \"y.tab.h\"\n"
+	        "%}\n%option noyywrap nounput noinput\n%%\n"
+	        "[0-9]+\t{ yylval = atoi(yytext); return NUM; }\n.|\\n\t;\n")
+	t.write("example/other.y", "%token X\n%%\nx: X ;\n%%\n"
+	        "int nobody_calls_this(void) { return 1; }\n")
+	t.write("lisp/tool.l", "(de foo (X) (+ X 1))\n")
+
+	def answers(prog, want):
+		ran = subprocess.run([prog], input="3 4\n", capture_output=True,
+		                     text=True, timeout=30)
+		check(ran.stdout == want, f"{prog} should print {want!r}: {ran}")
+
+	# Two could be the y.tab.h, and the include is beside neither.
+	r = t.fmake("-o", "out")
+	said = r.stdout + r.stderr
+	check(r.returncode != 0 and "GEN" not in said
+	      and "parser/parse.y" in said and "example/other.y" in said
+	      and "install it or name it with @pkg" not in said,
+	      f"one of two grammars was chosen, or neither was named: {said}")
+
+	os.unlink(os.path.join(t.dir, "example/other.y"))
+	t.write("example/other.l", "%%\nx ;\n%%\nint nobody(void) { return 1; }\n")
+	r = t.fmake("-o", "out")
+	said = r.stdout + r.stderr
+	check(r.returncode == 0, f"the parser was not written: {said}")
+	check("other" not in said and "tool.l" not in said,
+	      f"a grammar nothing asks for was touched: {said}")
+	prog, = (os.path.join(t.dir, "out", f)
+	         for f in os.listdir(os.path.join(t.dir, "out")))
+	answers(prog, "7\n")
+	again = t.fmake("-o", "out")
+	check("GEN" not in again.stdout and "up to date" in again.stdout,
+	      f"it was generated again with nothing changed: {again.stdout}")
+	t.write("parser/parse.y", grammar.replace("+= $2", "+= 10 * $2"))
+	r = t.fmake("-o", "out")
+	check("GEN y.tab.c" in r.stdout and "lex.yy.c" not in r.stdout,
+	      f"an edited grammar and nothing else is written again: {r.stdout}")
+	answers(prog, "70\n")
+
+	# An ejected build runs both itself, and has nothing of fmake's.
+	backends = [("make", "Makefile", ["make", "-j4"])]
+	if shutil.which("ninja"):
+		backends.append(("ninja", "build.ninja", ["ninja"]))
+	for how, name, cmd in backends:
+		ej = t.fmake("--eject", how)
+		check(ej.returncode == 0 and "build/grammar/parser/y.tab.c" in ej.stdout
+		      and ".fmake" not in ej.stdout,
+		      f"--eject {how} does not write them itself: {ej.stdout[-1500:]}")
+		t.write(name, ej.stdout)
+	shutil.rmtree(os.path.join(t.dir, ".fmake"))
+	shutil.rmtree(os.path.join(t.dir, "out"))
+	for how, name, cmd in backends:
+		shutil.rmtree(os.path.join(t.dir, "build"), ignore_errors=True)
+		m = subprocess.run(cmd, cwd=t.dir, capture_output=True, text=True)
+		check(m.returncode == 0,
+		      f"the ejected {name} did not build: {m.stdout}{m.stderr}")
+		made = os.path.join(t.dir, os.path.basename(prog))
+		answers(made, "70\n")
+		m = subprocess.run(cmd, cwd=t.dir, capture_output=True, text=True)
+		check("bison" not in m.stdout and "flex" not in m.stdout
+		      and " -c " not in m.stdout,
+		      f"a second {how} did work: {m.stdout}")
+		os.unlink(made)
+
+	# What the tree ships is its own answer.
+	t.write("parser/y.tab.h", "enum { NUM = 258 };\n")
+	t.write("parser/y.tab.c", "extern int total;\n"
+	        "int yyparse(void) { total = 1; return 0; }\n")
+	r = t.fmake("-o", "out")
+	said = r.stdout + r.stderr
+	check(r.returncode == 0 and "GEN y.tab" not in said,
+	      f"the parser the tree ships was written again: {said}")
+	answers(prog, "1\n")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):
