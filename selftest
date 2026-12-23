@@ -49581,6 +49581,216 @@ def a_sweep_looks_only_for_the_names_it_is_asked(t):
 	      f"{r.stdout}{r.stderr}")
 
 
+@case
+def an_unused_module_interface_does_not_swallow_the_library(t):
+	"""{fmt} ships `src/fmt.cc', a module interface that includes format.cc:
+	a second way to build the library, for a program writing `import fmt;'.
+	A source another includes is a fragment, so every program with a copy of
+	{fmt} in its tree lost the one source it needs, over an interface that
+	only {fmt}'s own test imports."""
+	t.write("main.cpp", "#include <lib/format.h>\n"
+	        "int main() { return lib::vprint(0); }\n")
+	t.write("dep/lib/include/lib/format.h",
+	        "#pragma once\nnamespace lib { int vprint(int); }\n")
+	t.write("dep/lib/include/lib/format-inl.h",
+	        '#pragma once\n#include "lib/format.h"\n'
+	        "namespace lib { int vprint(int n) { return n; } }\n")
+	t.write("dep/lib/src/format.cc", '#include "lib/format-inl.h"\n')
+	t.write("dep/lib/src/lib.cc", "module;\n#include <stddef.h>\n"
+	        'export module lib;\n#include "lib/format.h"\n'
+	        '#include "format.cc"\n')
+	t.write("dep/lib/test/module-test.cc",
+	        "import lib;\nint main() { return 0; }\n")
+	r = t.fmake("-o", "out")
+	check(r.returncode == 0,
+	      f"the library's source was left to an interface nothing imports: "
+	      f"{r.stdout}{r.stderr}")
+
+
+@case
+def a_version_file_of_ref_names_is_not_a_version(t):
+	"""dnsmasq's VERSION holds `$Format:%d$', which a release turns into the
+	names pointing at the commit. Its Makefile picks the tag out of that,
+	and fmake offered the whole of it as the version."""
+	t.write("main.c", "#include <stdio.h>\n"
+	        "int main(void) { puts(VERSION); return 0; }\n")
+	t.write("VERSION", " (HEAD -> master, tag: v2.91rc6, tag: v2.91)\n")
+	t.write("Makefile", 'version = -DVERSION=\\"`bld/get-version .`\\"\n'
+	        "x: main.c\n\t$(CC) $(version) -o x main.c\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("$file(VERSION)" not in out and "Makefile:1:" in out,
+	      f"a list of ref names is offered as the version: {out}")
+	os.unlink(os.path.join(t.dir, "Makefile"))
+	t.write("VERSION", "1.2\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("$file(VERSION)" in out, f"a real version is not offered: {out}")
+
+
+@case
+def a_header_the_tree_configures_is_not_a_packages(t):
+	"""mawk's <config.h> is what its configure writes, and valgrind's .pc has
+	-I for a directory with a config.h of its own: every file of mawk was
+	compiled with valgrind's, and a program printing PACKAGE_VERSION built
+	and printed valgrind's version."""
+	if not shutil.which("pkg-config"):
+		raise Skip("no pkg-config")
+	kit = os.path.join(t.dir, "kit")
+	app = os.path.join(t.dir, "app")
+	t.write("kit/config.h", '#define PACKAGE_VERSION "SOMEBODY ELSE"\n')
+	t.write("kit/features_gen.h", '#define PACKAGE_VERSION "SOMEBODY ELSE"\n')
+	t.write("kit/otherapi.h", "#define OTHER_API 7\n")
+	t.write("kit/other.pc", "Name: other\nDescription: x\nVersion: 1\n"
+	        f"Cflags: -I{kit}\nLibs:\n")
+	t.write("app/configure.ac",
+	        "AC_INIT([prog], [1.0])\nAC_CONFIG_HEADERS([config.h])\n")
+	t.write("app/Makefile", "features_gen.h: gen.sh\n\tsh gen.sh > $@\n")
+	env = {"PKG_CONFIG_PATH": kit}
+	for header, says in (("config.h", "configure.ac:2"),
+	                     ("features_gen.h", "Makefile:1")):
+		t.write("app/main.c", f"#include <{header}>\n#include <stdio.h>\n"
+		        "int main(void) { puts(PACKAGE_VERSION); return 0; }\n")
+		r = t.fmake("-C", app, "-o", os.path.join(t.dir, "out"), env=env)
+		out = r.stdout + r.stderr
+		check(r.returncode != 0 and says in out,
+		      f"{header} was taken from an installed package: {out}")
+	t.write("app/main.c", "#include <otherapi.h>\n"
+	        "int main(void) { return OTHER_API - 7; }\n")
+	r = t.fmake("-C", app, "-o", os.path.join(t.dir, "out"), env=env)
+	check(r.returncode == 0,
+	      f"the package's own header is no longer found: "
+	      f"{r.stdout}{r.stderr}")
+
+
+@case
+def a_missing_header_is_answered_after_another_error(t):
+	"""The compiler stops at a missing header, so it reports it last, and the
+	advice was chosen by the first error of the file: mini_httpd calls
+	setgroups undeclared, and nothing was said of the header its Makefile
+	writes."""
+	t.write("main.c", "#include <unistd.h>\n"
+	        "int main(void) { return no_such_call(0); }\n"
+	        '#include "mime_types.h"\n')
+	t.write("Makefile", "mime_types.h: mime_types.txt\n\tcp $< $@\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("Makefile:1 writes it" in out,
+	      f"nothing says what writes the missing header: {out}")
+	t.write("mime_types.h", "")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("implicit declaration of function" in out,
+	      f"with the header there, the other error is not named: {out}")
+
+
+@case
+def a_header_is_found_in_the_makefiles_a_release_ships(t):
+	"""jq's builtin.inc has its rule in Makefile.am at the root, for a file in
+	src/. A release has no Makefile before configure, and the reader was
+	told to install a package."""
+	t.write("src/main.c", "static const char text[] =\n"
+	        '#include "builtin.inc"\n;\nint main(void){ return !text[0]; }\n')
+	rule = ("bin_PROGRAMS = x\nsrc/builtin.inc: $(srcdir)/src/builtin.jq\n"
+	        "\tsed -f x.sed $< > $@\n")
+	for mk in ("Makefile.am", "Makefile.in"):
+		t.write(mk, rule)
+		r = t.fmake()
+		os.unlink(os.path.join(t.dir, mk))
+		out = r.stdout + r.stderr
+		check(f"{mk}:2 writes it" in out, f"{mk}'s rule is not found: {out}")
+	t.write("Makefile.am", "main.o: builtin.inc\n\tcc -c main.c\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("if it comes from a package" in out,
+	      f"a header a rule only depends on is said to be written: {out}")
+
+
+@case
+def one_macro_opens_a_config_h_and_is_what_is_asked_for(t):
+	"""`#ifdef HAVE_CONFIG_H' around \"config.h\" is automake's idiom, and
+	its make passes the macro. tinyproxy's config.h was there, and fmake
+	said to write each value it holds into fmake.toml."""
+	t.write("common.h", '#ifdef HAVE_CONFIG_H\n#include "config.h"\n#endif\n')
+	t.write("main.c", '#include "common.h"\n#include <stdio.h>\n'
+	        "int main(void) { puts(PACKAGE); return HAVE_THING; }\n")
+	t.write("configure.ac",
+	        "AC_INIT([prog], [1])\nAC_CONFIG_HEADERS([config.h])\n")
+	t.write("config.h.in", "#undef HAVE_THING\n#undef PACKAGE\n")
+	t.write("config.h", '#define HAVE_THING 0\n#define PACKAGE "prog"\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check('defines = ["HAVE_CONFIG_H"]' in out and "PACKAGE=" not in out,
+	      f"each value of a config.h that is there is asked for: {out}")
+	t.write("fmake.toml", '[project]\ndefines = ["HAVE_CONFIG_H"]\n')
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"what fmake said to write does not build: {r.stdout}{r.stderr}")
+
+
+@case
+def a_define_the_build_fixes_is_given_with_its_value(t):
+	"""wlsunset does not compile without a macro its meson.build passes, made
+	from the version three lines above. fmake showed the line and asked for
+	the value; where that is text in the same file, it is read."""
+	t.write("main.c", "/** @target prog */\n#include <stdio.h>\n"
+	        "int main(void) { puts(PROG_VERSION); return 0; }\n")
+	kept = 'PROG_VERSION="0.3.0"'
+	for name, text, fixed in (
+	    ("meson.build", "project('p', 'c',\n  version: '0.3.0')\n"
+	     "add_project_arguments('-DPROG_VERSION=\"@0@\"'"
+	     ".format(meson.project_version()), language: 'c')\n", True),
+	    ("CMakeLists.txt", "project(p VERSION 0.3.0 LANGUAGES C)\n"
+	     'add_definitions(-DPROG_VERSION="${PROJECT_VERSION}")\n', True),
+	    ("Makefile", "V = 0.3.0\nx: main.c\n"
+	     '\t$(CC) -DPROG_VERSION=\\"$(V)\\" main.c\n', True),
+	    # Computed, and two answers: neither is fmake's to choose.
+	    ("Makefile", "V := $(shell cat v)\nx: main.c\n"
+	     '\t$(CC) -DPROG_VERSION=\\"$(V)\\" main.c\n', False),
+	    ("Makefile", "V = 0.3.0\nV = 0.4\nx: main.c\n"
+	     '\t$(CC) -DPROG_VERSION=\\"$(V)\\" main.c\n', False)):
+		t.write(name, text)
+		r = t.fmake()
+		os.unlink(os.path.join(t.dir, name))
+		out = r.stdout + r.stderr
+		check((f"defines = ['{kept}']" in out) == fixed
+		      and ("PROG_VERSION=..." in out) != fixed,
+		      f"{text!r}: expected {'the value' if fixed else '...'}: {out}")
+	t.write("fmake.toml", f"[project]\ndefines = ['{kept}']\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"what fmake said to write does not build: {r.stdout}{r.stderr}")
+	said = t.run("prog").stdout
+	check(said == "0.3.0\n", f"the program says {said!r}")
+
+
+@case
+def what_a_meson_program_wants_is_found_where_meson_says_it(t):
+	"""From swaylock and foot. swaylock's config.h is written by
+	include/meson.build, a directory only the root's file names. foot's
+	srgb.h is the second name in a list of outputs. And foot passes
+	_GNU_SOURCE for wcwidth, while a header it includes under a macro was
+	taken to declare it: the macro that was tried comes first."""
+	t.write("meson.build", "project('p', 'c')\nsubdir('include')\n"
+	        "x = custom_target('x', output: ['srgb.c', 'srgb.h'],\n"
+	        "  command: ['x'])\n")
+	t.write("include/meson.build",
+	        "configure_file(output: 'config.h', configuration: c)\n")
+	t.write("one.c", '#include "config.h"\nint main(void){ return 0; }\n')
+	t.write("two.c", '#include "srgb.h"\nint main(void){ return 0; }\n')
+	t.write("term.h", "#ifdef WITH_WIDE\n#include <wchar.h>\n#endif\n")
+	t.write("three.c", '#include "term.h"\n#include <wchar.h>\n'
+	        "int main(void){ return wcwidth(L'a') - 1; }\n")
+	r = t.fmake("--cflags", "-std=c17")
+	out = r.stdout + r.stderr
+	check("include/meson.build:1 writes it" in out,
+	      f"the config.h of a subdir() is not found: {out}")
+	check("meson.build:3 writes it" in out,
+	      f"a header in a list of outputs is not found: {out}")
+	check("once _GNU_SOURCE is defined" in out and "WITH_WIDE" not in out,
+	      f"a guarded header is named before the macro that works: {out}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

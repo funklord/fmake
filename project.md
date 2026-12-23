@@ -766,6 +766,7 @@ that had been green about nothing for five commits ·
 [714. Two forms of one name](#714-two-forms-of-one-name)
 [715. A first build reads less of the libraries](#715-a-first-build-reads-less-of-the-libraries)
 [716. The tests that built are run](#716-the-tests-that-built-are-run)
+[717. What a daemon's and a terminal's tree say of themselves](#717-what-a-daemons-and-a-terminals-tree-say-of-themselves)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52363,3 +52364,65 @@ A failed **link** still stops the run, as before: what is said about it is
 long, and tests running below it would push it off the screen.
 
 Case `a_test_run_names_the_files_that_did_not_compile` holds both.
+
+## 717. What a daemon's and a terminal's tree say of themselves
+
+From twenty C daemons and command line tools, the first of a batch of C++
+programs, and thirteen Wayland programs built with their libraries by
+`tool/archive_sweep.py`. What stops such a program is mostly its own configure step, which fmake does not
+run. What was wrong was the answer it gave.
+
+- **A package's `config.h` was taken for the tree's.** mawk includes
+  `<config.h>`, which its configure writes, and valgrind's `.pc` has `-I`
+  for a directory where valgrind keeps its own. Every file was compiled with
+  valgrind's configuration, and a program printing `PACKAGE_VERSION` built
+  and printed valgrind's. A header the tree's own build writes is not
+  looked for in packages, and a bare `config.h` never is.
+- **One macro was asked for as twenty.** `#ifdef HAVE_CONFIG_H` around the
+  include is automake's idiom, and its make passes the macro. tinyproxy,
+  cflow and iperf were told each value to write into `fmake.toml`, with the
+  config.h that holds them there.
+- **The value is given where the build fixes it.** wlsunset wants
+  `WLSUNSET_VERSION`, which its `meson.build` passes from the version three
+  lines above. Section 693 showed the line and left the value to the
+  reader. A project version, a constant, and a variable the same file gives
+  one literal value are read now; whatever has to be computed is still
+  asked for. It is said, not applied: which macros a program is built with
+  is its build's to say, and fmake reads that file by pattern.
+- **`_GNU_SOURCE` before a guess.** foot calls `wcwidth`, and was told of
+  `<utf8proc.h>`, which it includes under a macro and which mentions
+  `wcwidth` in a comment. The header must declare the name now, and section
+  697's macro, which is tried on the file, is asked first.
+- **A missing header is answered although it is not the first error.** The
+  compiler stops at one, so it reports it last, and the advice went by the
+  first (mini_httpd).
+- **What writes a header is looked for in more places**: Makefile.am and
+  Makefile.in, which is what a release has before configure (jq); the
+  directories the root's meson.build and CMakeLists.txt go down into
+  (swaylock); a list of outputs (foot); the `.cmake` files of `cmake/`
+  (exiv2); and a template one directory down (ccache's `cmake/config.h.in`)
+  or, for an include that gives directories, wherever its path ends with
+  them (Catch2).
+- **A VERSION file of ref names is no version.** dnsmasq's is
+  `$Format:%d$`, which a release turns into `(HEAD -> master, tag: ...)`.
+
+One was no advice at all. **A module interface nobody imports swallowed a
+library.** {fmt} ships `src/fmt.cc`, which is `export module fmt;` and
+includes `format.cc`. A source that another includes is a fragment of it, so
+every program with a copy of {fmt} in its tree lost the one source it needs.
+An interface that nothing but the library's own test imports is not an
+includer now.
+
+**`tool/archive_sweep.py PACKAGE...`** is how to try programs whose
+libraries are not on this machine. Each package gets a hull machine; apt
+installs what its Debian source builds with, and a bare fmake builds it. A
+program with a dozen libraries takes a minute or two and leaves nothing.
+
+Cases `an_unused_module_interface_does_not_swallow_the_library`,
+`a_version_file_of_ref_names_is_not_a_version`,
+`a_header_the_tree_configures_is_not_a_packages`,
+`a_missing_header_is_answered_after_another_error`,
+`a_header_is_found_in_the_makefiles_a_release_ships`,
+`one_macro_opens_a_config_h_and_is_what_is_asked_for`,
+`a_define_the_build_fixes_is_given_with_its_value` and
+`what_a_meson_program_wants_is_found_where_meson_says_it`.

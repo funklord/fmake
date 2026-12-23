@@ -7257,12 +7257,24 @@ def included_sources(srcs, hdrs, scans):
     can: beside the includer first, then from the root, then -- for an
     `-I' fmake has not decided yet -- the one source whose path ends
     with it. An ambiguous suffix answers nothing.
+
+    Nor does a module interface nothing imports. {fmt} ships `src/fmt.cc',
+    which is `export module fmt;' and then includes format.cc and os.cc:
+    a second way to build the library, for who writes `import fmt;'. What
+    it defines belongs to the module, so it can never stand in for
+    format.cc, and every program carrying a copy of {fmt} lost the one
+    source it needs. The library's own test of its module is not a use.
     """
 	srcset = set(srcs)
+	imported = {m for rel in srcs if not looks_like_a_test(rel)
+	            for m in (scans.get(rel) or {}).get("modimp") or ()}
 	out = {}
 	for rel in list(srcs) + list(hdrs):
 		scan = scans.get(rel)
 		if not scan or (rel in srcset and scan.get("has_main")):
+			continue
+		iface = scan.get("modiface") or ()
+		if iface and not imported.intersection(iface):
 			continue
 		for _kind, name, _line in scan.get("incs", ()):
 			if os.path.splitext(name)[1] not in SRC_EXTS:
@@ -10251,6 +10263,26 @@ def _project_above(root):
 	return above
 
 
+def _version_in(path):
+	"""What a VERSION file says, or None where it is not a version.
+
+    dnsmasq's holds `$Format:%d$', which git archive turns into the names
+    pointing at the commit: `(HEAD -> master, tag: v2.91rc6, tag: v2.91,
+    ...)' in its release. Its Makefile picks the tag out of that, and
+    fmake offered the whole of it as the version. Several lines are fields
+    for a build to read one by one, and `$file()' refuses them.
+    """
+	try:
+		with open(path, encoding="utf-8-sig", errors="replace") as fh:
+			value = fh.read(4096).strip()
+	except OSError:
+		return None
+	if ("\n" in value or not re.search(r"\d", value)
+	        or re.search(r"\$Format:|\bHEAD\b|\btag: ", value)):
+		return None
+	return value
+
+
 def _version_nearby(root):
 	"""The tree's VERSION file, or the one directly above it.
 
@@ -10282,21 +10314,13 @@ def _version_nearby(root):
     `$file()' still refuses a path leaving the tree, which is what keeps a
     value from somebody else's VERSION out of a define.
     """
-	try:
-		with open(os.path.join(root, "VERSION"), encoding="utf-8-sig") as fh:
-			value = fh.read().strip()
-		if value:
-			return (value, None)
-	except OSError:
-		pass
+	value = _version_in(os.path.join(root, "VERSION"))
+	if value:
+		return (value, None)
 	above = _project_above(root)
 	if above is None:
 		return (None, None)
-	try:
-		with open(os.path.join(above, "VERSION"), encoding="utf-8-sig") as fh:
-			value = fh.read().strip()
-	except OSError:
-		return (None, None)
+	value = _version_in(os.path.join(above, "VERSION"))
 	if not value:
 		return (None, None)
 	return (value, os.path.relpath(os.path.join(above, "VERSION"), root)
@@ -10682,6 +10706,92 @@ def _build_file_define(name, root, blame):
 	return None
 
 
+RE_BUILD_VARIABLE = re.compile(r"\$[({](\w+)[)}]")
+RE_FIXED_VALUE = re.compile(r'"[^"$@`\\\n]*"|[\w.+-]+')
+
+
+def _fixed_define(name, place, line, root):
+	"""`NAME=value' where the build file's line settles the value, or None.
+
+    `'-DWLSUNSET_VERSION="@0@"'.format(meson.project_version())' over a
+    `project(..., version: '0.3.0')' is WLSUNSET_VERSION="0.3.0", and most
+    macros a build passes are that or a constant. Read, not run: a variable
+    counts where the same file gives it one value and that is text. What
+    is left with anything to compute in it answers None, and the reader is
+    asked for it as before.
+    """
+	path = place.rsplit(":", 1)[0]
+	try:
+		with open(os.path.join(root, path), errors="replace") as fh:
+			text = fh.read()
+		top = os.path.join(root, os.path.basename(path))
+		with open(top if os.path.isfile(top) else os.path.join(root, path),
+		          errors="replace") as fh:
+			first = fh.read()
+	except OSError:
+		return None
+	base = os.path.basename(path)
+	meson = base == "meson.build"
+	cmake = base == "CMakeLists.txt" or base.endswith(".cmake")
+	m = (re.search(r"\bproject\s*\([^)]*?\bversion\s*:\s*'([^'\n]+)'", first)
+	     if meson else
+	     re.search(r"\bproject\s*\([^)]*?\bVERSION\s+([\w.]+)", first, re.I)
+	     if cmake else None)
+	version = m.group(1) if m else None
+
+	def variable(m):
+		var = m.group(1)
+		if cmake and var in ("PROJECT_VERSION", "CMAKE_PROJECT_VERSION"):
+			return version or "$"
+		pat = (r"\bset\s*\(\s*" + var + r"\s+\"?([^\s)\"]+)\"?\s*\)" if cmake else
+		       r"^[ \t]*" + var + r"[ \t]*[:?]?=[ \t]*([^\n#]*?)[ \t]*(?:#.*)?$")
+		values = set(re.findall(pat, text, re.M))
+		return values.pop() if len(values) == 1 else "$"
+
+	if meson:
+		m = re.search(r"\.set(_quoted)?\(\s*'" + re.escape(name)
+		              + r"'\s*,\s*(.+?)\s*\)*\s*$", line)
+		if m:
+			value = m.group(2).rstrip(",) ") if "(" not in m.group(2) \
+			        else m.group(2)
+			if value.startswith("meson.project_version("):
+				value = version or ""
+			elif re.fullmatch(r"'[^']*'", value):
+				value = value[1:-1]
+			elif not re.fullmatch(r"\d+", value):
+				return None
+			value = f'"{value}"' if m.group(1) else value
+		else:
+			m = re.search(r"'-D" + re.escape(name) + r"=([^']*)'(.*)", line)
+			if not m:
+				return None
+			value = m.group(1).replace("\\", "")
+			if "@0@" in value:
+				if not version or not m.group(2).startswith(
+				        ".format(meson.project_version())"):
+					return None
+				value = value.replace("@0@", version)
+	else:
+		m = re.search((r"(?:(?<![\w{($])|-D)" if cmake else r"-D[ \t]*[\"']?")
+		              + re.escape(name) + "=", line)
+		if not m:
+			return None
+		rest = RE_BUILD_VARIABLE.sub(variable, line[m.end():])
+		if cmake:
+			# Quotes are kept as they stand, escaped or not.
+			rest = rest.replace("\\", "")
+			m = RE_FIXED_VALUE.match(rest)
+			value = m.group(0) if m else ""
+		else:
+			# A shell reads this one, and takes a layer of quotes off.
+			try:
+				words = shlex.split(rest, comments=False)
+			except ValueError:
+				return None
+			value = words[0] if words and not rest[:1].isspace() else ""
+	return (f"{name}={value}" if RE_FIXED_VALUE.fullmatch(value) else None)
+
+
 def _defines_of_the_build(hit, root, said):
 	"""[(name, place, line)] for the undeclared names the tree's own build
 	supplies, over every file in one group of failures."""
@@ -10696,6 +10806,53 @@ def _defines_of_the_build(hit, root, said):
 			if found:
 				out.append((name, *found))
 	return out
+
+
+RE_ANY_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]')
+
+
+def _guarded_config_header(hit, root, tree_headers):
+	"""(macro, file, line, header, where it is or None) for a header the
+	tree's configure step writes and the failing files include only under
+	a macro, or None.
+
+    `#ifdef HAVE_CONFIG_H' around `#include "config.h"' is automake's own
+    idiom: its make passes -DHAVE_CONFIG_H, and nothing in the source says
+    so. A tree whose configure had run, with its config.h there, was told
+    to write each value that file holds into fmake.toml. Read through the
+    includes from the first few failing files, bounded as in
+    `_guarded_declaration'; tinyproxy's is in its common.h.
+    """
+	queue, seen = [u.rel for u, _e in hit[:5]], set()
+	while queue and len(seen) < 60:
+		rel = queue.pop(0)
+		if rel in seen:
+			continue
+		seen.add(rel)
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		guards = include_guards(text)
+		for lineno, line in enumerate(text.split("\n"), 1):
+			m = RE_ANY_INCLUDE.match(line)
+			if not m:
+				continue
+			inc = m.group(1)
+			here = [c for c in (os.path.normpath(os.path.join(
+			            os.path.dirname(rel), inc)), os.path.normpath(inc))
+			        if not c.startswith("..")
+			        and os.path.isfile(os.path.join(root, c))]
+			if not here:
+				here = _headers_in_tree(inc, tree_headers)
+				here = here if len(here) == 1 else []
+			macros = guard_macros(guards.get(str(lineno), ""))
+			if macros and _tree_build_writes(inc, root, rel):
+				return macros[0], rel, lineno, inc, (here or [None])[0]
+			if here:
+				queue.append(here[0])
+	return None
 
 
 def _tree_directory_of(name, root, blame, cfg):
@@ -10740,12 +10897,23 @@ def _tree_build_writes(name, root, blame):
 
       a make rule whose target is the header;
       a CMake or meson `configure_file' whose output it is;
-      a `NAME.in' or `NAME.cmake' template at the root or beside the file.
+      a `NAME.in' or `NAME.cmake' template at the root or beside the file,
+      in a directory of the root's (ccache's cmake/config.h.in), or
+      anywhere at the path the include gives: Catch2's examples include
+      <catch2/catch_user_config.hpp> and src/catch2/ has its template.
 
     Returns (place, what) for the note, `place' a path or `path:line'.
     """
 	base = os.path.basename(name)
 	word = re.escape(base)
+	# exiv2 keeps its configure_file() in cmake/generateConfigFile.cmake.
+	try:
+		modules = sorted(os.path.join(d, f) for d in ("cmake", "CMake")
+		                 if os.path.isdir(os.path.join(root, d))
+		                 for f in os.listdir(os.path.join(root, d))
+		                 if f.endswith(".cmake"))
+	except OSError:
+		modules = []
 	for d in dict.fromkeys(("", os.path.dirname(blame or ""))):
 		for ext in (".in", ".cmake"):
 			rel = os.path.join(d, base + ext)
@@ -10754,9 +10922,12 @@ def _tree_build_writes(name, root, blame):
 	# A make rule is one line; a configure_file() call may span several,
 	# so those are searched over the whole text and the line counted.
 	tests = (
-		(("Makefile", "GNUmakefile", "makefile"), re.M,
+		# A release has the rule in Makefile.am, or in the Makefile.in
+		# that configure fills in, and no Makefile yet: jq's builtin.inc.
+		(("Makefile", "GNUmakefile", "makefile", "Makefile.am",
+		  "Makefile.in"), re.M,
 		 r"^[^\t#=\n]*(?<![\w.-])" + word + r"(?![\w.-])[^=\n]*?:(?!=)"),
-		(("CMakeLists.txt",), re.I,
+		(("CMakeLists.txt", *modules), re.I,
 		 r"configure_file\s*\([^)]*(?<![\w.-])" + word + r"(?![\w.-])"),
 		# CMake's generate_export_header(TARGET) writes TARGET_export.h,
 		# lower-cased, unless told another name: qtermwidget's
@@ -10767,7 +10938,8 @@ def _tree_build_writes(name, root, blame):
 		    else r"(?!)")
 		 + r"\b[^)]*|[^)]*EXPORT_FILE_NAME\s+[\"']?[^)\s]*" + word + r")"),
 		(("meson.build",), 0,
-		 r"output\s*:\s*['\"]" + word + r"['\"]"),
+		 # One name or a list of them: foot's srgb.h is beside srgb.c.
+		 r"output\s*:\s*(?:\[[^\]]*)?['\"]" + word + r"['\"]"),
 		# A checkout carries no `config.h.in': autoheader makes that too.
 		(("configure.ac", "configure.in"), re.M,
 		 r"^[ \t]*A[CM]_CONFIG_HEADERS?\([^)]*(?<![\w.-])" + word
@@ -10780,6 +10952,17 @@ def _tree_build_writes(name, root, blame):
 		if part:
 			at = os.path.join(at, part)
 			dirs.append(at)
+	# And those the root's file goes down into by name: swaylock's config.h
+	# is written by include/meson.build, for the sources beside the root's.
+	for f in ("meson.build", "CMakeLists.txt"):
+		try:
+			with open(os.path.join(root, f), errors="replace") as fh:
+				down = re.findall(r"\b(?:subdir|add_subdirectory)\s*\(\s*"
+				                  r"['\"]?([\w./-]+)", fh.read())
+		except OSError:
+			continue
+		dirs += [d for d in map(os.path.normpath, down)
+		         if d not in dirs and not d.startswith(("..", "/"))]
 	for d, (files, flags, pat) in ((d, t) for d in dirs for t in tests):
 		for f in (os.path.join(d, n) for n in files):
 			path = os.path.join(root, f)
@@ -10794,7 +10977,34 @@ def _tree_build_writes(name, root, blame):
 			if m:
 				return f"{f}:{text.count(chr(10), 0, m.start()) + 1}", \
 				       "writes it"
-	return None
+	rel = _template_elsewhere(name, root)
+	return (rel, "is its template") if rel else None
+
+
+def _template_elsewhere(name, root):
+	"""The one template of a missing header further into the tree, or None.
+
+    One directory down for a bare `config.h', since a deeper one is as
+    likely a vendored project's own; at any depth where the include gives
+    directories and the template's path ends with them. Two answers are
+    none. Asked once a header is missing, and the walk is bounded.
+    """
+	name = os.path.normpath(name).replace(os.sep, "/")
+	if name.startswith(("/", "../")):
+		return None
+	wanted = tuple("/" + name + ext for ext in (".in", ".cmake"))
+	found, left = [], 20000
+	for at, dirs, files in os.walk(root):
+		rel = os.path.relpath(at, root).replace(os.sep, "/")
+		dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+		if "/" not in name and rel != ".":
+			dirs[:] = []
+		found += [os.path.normpath(os.path.join(rel, f)) for f in files
+		          if f"/{rel}/{f}".endswith(wanted)]
+		left -= len(files) + 1
+		if left < 0:
+			return None
+	return found[0] if len(found) == 1 else None
 
 
 _ARCH_CHECKED = set()
@@ -11151,11 +11361,13 @@ def _guarded_declaration(msg, hit, root, cfg):
 					try:
 						with open(os.path.join(d, header),
 						          errors="replace") as fh:
-							header_text[header] = fh.read()
+							header_text[header] = strip_comments(fh.read())[0]
 						break
 					except OSError:
 						continue
-			if re.search(r"\b" + re.escape(name) + r"\b",
+			# Declared, not mentioned: utf8proc.h says in a comment what
+			# its own function does better than wcwidth.
+			if re.search(r"\b" + re.escape(name) + r"\s*\(",
 			             header_text[header]):
 				return name, rel, lineno, header, macros
 		for inc in RE_QUOTED_INCLUDE.findall(text):
@@ -11829,7 +12041,19 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		groups, need_dirs = {}, []
 		for u, err in failures:
 			first = ""
+			# A header that is not there, before whatever came above it.
+			# The compiler stopped at it, so it is reported last, and the
+			# advice below is chosen by this one line: mini_httpd calls
+			# setgroups undeclared and then includes the
+			# mime_encodings.h its Makefile writes, and only the first
+			# of the two was answered.
 			for line in err.splitlines():
+				if "fatal error:" in line:
+					_fatal = line.split("error:", 1)[1].strip()
+					if _missing_header(_fatal):
+						first = _fatal
+						break
+			for line in err.splitlines() if not first else ():
 				if "error:" in line:
 					first = line.split("error:", 1)[1].strip()
 					break
@@ -12020,7 +12244,10 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			# tree does include the header that declares it -- behind a
 			# macro its configure step would have set. zlib's zconf.h
 			# and Z_HAVE_UNISTD_H, section 676.
-			_decl = _guarded_declaration(msg, hit, root, cfg)
+			# But first the macro that was tried and does declare it.
+			_gnu = _declared_with_gnu_source(msg, first_unit, cfg, incflags)
+			_decl = (None if _gnu else
+			         _guarded_declaration(msg, hit, root, cfg))
 			if _decl:
 				_name, _where, _line, _hdr, _macros = _decl
 				note(f"{_name} is declared in <{_hdr}>, which "
@@ -12029,13 +12256,10 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				note(f"-D{_macros[0]} with --cflags, or [project] defines "
 				     f"= [\"{_macros[0]}\"] in {CONF_FILE}, if this "
 				     f"machine has what it stands for")
-			else:
-				_gnu = _declared_with_gnu_source(msg, first_unit, cfg,
-				                                 incflags)
-				if _gnu:
-					note(f"{_gnu} is declared here once _GNU_SOURCE is "
-					     f"defined: [project] defines = "
-					     f"[\"_GNU_SOURCE\"] in {CONF_FILE}")
+			elif _gnu:
+				note(f"{_gnu} is declared here once _GNU_SOURCE is "
+				     f"defined: [project] defines = [\"_GNU_SOURCE\"] in "
+				     f"{CONF_FILE}")
 
 			_std = (None if _std_said else
 			        _compiles_as_newer_cxx(msg, first_unit, cfg, incflags))
@@ -12194,6 +12418,12 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 							     f"been uninstalled")
 						_own_dir = (None if _outside else
 						            _tree_directory_of(miss, root, blame, cfg))
+						# The rule itself, where one is found, over the file that
+						# may hold it: jq's root Makefile.am writes
+						# src/builtin.inc, and src/ has no recipe file.
+						if (_own_dir and _tree_build_writes(miss, root,
+						                                    blame)):
+							_own_dir = None
 						if _own_dir:
 							note(f"{_own_dir}/ is a directory of this tree "
 							     f"and holds no {os.path.basename(miss)}: a "
@@ -12324,6 +12554,25 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			if found_version:
 				_asked.add(found_version[0])
 			_given = _defines_of_the_build(hit, root, _asked)
+			# The ones a config.h holds are not for writing out one by
+			# one: the file has them all, and one macro opens it.
+			_held = [g for g in _given
+			         if "-D" not in g[2] and re.search(
+			             r"(?:\.in|\.cmake|configure\.ac):\d+$", g[1])]
+			_conf = (_guarded_config_header(hit, root, tree_headers)
+			         if _held else None)
+			if _conf:
+				_cm, _cw, _cl, _ch, _cat = _conf
+				_given = [g for g in _given if g not in _held]
+				note(f"{', '.join(n for n, _p, _l in _held)}: "
+				     f"{_ch} defines what this needs, and {_cw}:{_cl} "
+				     f"includes it only with {_cm} defined, which this "
+				     f"tree's own build passes")
+				note((f"{_cat} is there: " if _cat else
+				      f"{_ch} is not there yet, as the tree's configure "
+				      f"step writes it and fmake does not run that; "
+				      f"then ")
+				     + f"[project] defines = [\"{_cm}\"] in {CONF_FILE}")
 			if _given:
 				_names = [n for n, _p, _l in _given]
 				note(f"{' and '.join(_names) if len(_names) < 3 else ', '.join(_names)}"
@@ -12333,9 +12582,13 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				for _p, _l in dict.fromkeys((_p, _l) for _n, _p, _l
 				                            in _given):
 					note(f"   {_p}: {_l[:100]}")
-				_fill = ", ".join(f"'{n}=...'" for n in _names)
+				_fixed = [_fixed_define(n, _p, _l, root)
+				          for n, _p, _l in _given]
+				_fill = ", ".join(f"'{v or n + '=...'}'"
+				                  for n, v in zip(_names, _fixed))
 				note(f"[project] defines = [{_fill}] in {CONF_FILE} says "
-				     f"it here; a string keeps its quotes, 'NAME=\"text\"'")
+				     f"it here" + ("" if all(_fixed) else
+				     "; a string keeps its quotes, 'NAME=\"text\"'"))
 			if VERBOSE or len(groups) == 1 and len(hit) == 1:
 				PROGRESS.write(first_err)
 			elif len(hit) > 1:
@@ -15665,6 +15918,22 @@ def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 			if got is None:
 				continue
 			module, mod_cflags, mod_libs = got[0], got[1], got[2]
+			# A header the tree's own build writes is not a package's,
+			# whoever has one of that name. mawk's `<config.h>' is
+			# configure's, and valgrind's .pc has -I/usr/include/valgrind,
+			# where valgrind keeps its own: every file was compiled with
+			# valgrind's configuration, and a program that prints
+			# PACKAGE_VERSION built and printed valgrind's. No package
+			# means its config.h to be included by that bare name, so that
+			# one needs no template to be refused.
+			if (proj is not None and "/" not in name
+			        and any(u[0].startswith(PATH_CFLAGS)
+			                for u in cflag_units(mod_cflags))
+			        and (name == "config.h"
+			             or _tree_build_writes(name, proj.root, where))):
+				vinfo(f"{where} includes <{name}>, which this tree's own "
+				      f"build writes, so {module}'s is not used for it")
+				continue
 			# A name the preprocessor already resolves is not a name that
 			# needs finding, and a path flag that answers it with a
 			# DIFFERENT file is worse than redundant. This is the sentence
