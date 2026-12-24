@@ -7327,7 +7327,19 @@ SYSTEM_DIR_NAMES = {
     "solaris": "solaris", "sunos": "solaris", "android": "android",
     "haiku": "haiku", "aix": "aix", "hpux": "hpux",
 }
+# Of those, the ones that say nothing else, so that a sibling need not be
+# named for a system too: vbindiff has win32/ConWin.cpp beside curses/.
+PLAIN_SYSTEM_DIRS = {"darwin", "macos", "osx", "macosx", "win32", "win64",
+                     "freebsd", "openbsd", "netbsd", "dragonflybsd",
+                     "solaris", "sunos", "hpux"}
 _SYSTEM_DIR = {}                    # {directory: (system, {its rivals'})}
+
+# What ends a file's name for a system only in a set of them: nload has
+# devreader-linux.cpp, -bsd, -hpux and -solaris, where pty-bsd.c by itself
+# is a kind of terminal.
+SYSTEM_SET_WORDS = {"bsd": "bsd", "hpux": "hpux", "aix": "aix",
+                    "sunos": "solaris", "osx": "darwin"}
+_SYSTEM_FILE = {}                   # {file: (system, {its rivals'})}
 _BUILT_FOR = [None]
 
 
@@ -7339,9 +7351,30 @@ def note_system_dirs(rels, want_os=None):
     src/freebsd/ with a btop_collect.cpp. The build puts one of them on the
     path. A directory's name alone does not say that: linux/ is also where
     a program keeps kernel headers. Two directories side by side, named for
-    different systems and holding a file of the same name, do.
+    different systems and holding a file of the same name, do. So does one
+    named for a system and nothing else, beside a directory where one of the
+    two has all the files of the other, two or more. Files side by side say
+    it with three names.
     """
 	_SYSTEM_DIR.clear()
+	_SYSTEM_FILE.clear()
+	held, sets = {}, {}
+	for rel in rels:
+		at, base = os.path.split(rel)
+		held.setdefault(at, set()).add(base)
+		stem, ext = os.path.splitext(base)
+		m = re.fullmatch(r"(.+[-_])([a-z0-9]+)", stem.lower())
+		if not m:
+			continue
+		got = PLATFORM_SUFFIXES.get(m[2])
+		system = (SYSTEM_SET_WORDS.get(m[2])
+		          or got and got[0] == "os" and got[1])
+		if system:
+			sets.setdefault((at, m[1], ext), {})[rel] = system
+	for files in sets.values():
+		if len(set(files.values())) > 2:
+			for rel, system in files.items():
+				_SYSTEM_FILE[rel] = (system, set(files.values()))
 	_BUILT_FOR[0] = want_os or host_os()
 	beside = {}
 	for rel in rels:
@@ -7358,6 +7391,19 @@ def note_system_dirs(rels, want_os=None):
 		                for o, theirs in dirs.items())}
 		for d, system in alike:
 			_SYSTEM_DIR[d] = (system, {s for _d, s in alike})
+	children = {}
+	for d in held:
+		children.setdefault(os.path.dirname(d), []).append(d)
+	for d, mine in held.items():
+		if not d or d in _SYSTEM_DIR or len(mine) < 2 \
+		   or os.path.basename(d).lower() not in PLAIN_SYSTEM_DIRS:
+			continue
+		if any(o != d and len(held[o]) > 1
+		       and (mine <= held[o] or held[o] <= mine)
+		       and os.path.basename(o).lower() not in SYSTEM_DIR_NAMES
+		       for o in children[os.path.dirname(d)]):
+			_SYSTEM_DIR[d] = (SYSTEM_DIR_NAMES[os.path.basename(d).lower()],
+			                  set(SYSTEM_DIR_NAMES.values()))
 
 
 def directory_system(rel, want_os=None):
@@ -7403,6 +7449,13 @@ def filename_excludes(rel, ann, want_os=None, want_arch=None):
 	if place and place[1] != (want_os or host_os()):
 		return (f"in {place[0]}/, which is for {place[1]} only (building "
 		        f"for {want_os or host_os()}); @os overrides the directory")
+	system, rivals = _SYSTEM_FILE.get(rel, (None, ()))
+	_want = want_os or host_os()
+	if system in SYSTEM_SET_WORDS.values() and _want in rivals \
+	   and system != _want:
+		return (f"one of a set of files for {len(rivals)} systems, and "
+		        f"named for {system} (building for {_want}); @os overrides "
+		        f"the name")
 	got = filename_platform(rel)
 	if not got:
 		return None

@@ -778,6 +778,7 @@ that had been green about nothing for five commits ·
 [726. The headers of a file found by a symbol](#726-the-headers-of-a-file-found-by-a-symbol)
 [727. A main under another name](#727-a-main-under-another-name)
 [728. A submodule somebody moved](#728-a-submodule-somebody-moved)
+[729. Files for another system, by a set of names](#729-files-for-another-system-by-a-set-of-names)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52881,3 +52882,25 @@ built, with that said, rather than put back. The rule of 2026-09-07 is that a
 build updates a submodule to the commit the gitlink names, and the case
 `a_vendored_submodule_is_fetched_by_the_build` holds fmake to it for a commit of
 somebody's own as well. A stale checkout would be updated as before.
+
+## 729. Files for another system, by a set of names
+
+Nineteen more programs from the archive, configured as fmake's messages say.
+Two stopped on files for another system.
+
+**nload** has `devreader-linux.cpp` beside `-bsd`, `-hpux` and `-solaris`. A
+name that ends in `solaris` was known; `bsd` and `hpux` were not, since
+`pty-bsd.c` by itself is a kind of terminal. Files side by side that differ in
+that word alone, for three systems or more with the one built for among them,
+say that the word is a system's.
+
+**vbindiff** has `win32/ConWin.hpp` beside `curses/ConWin.hpp`, and was asked
+which it meant. Section 723 wants two directories named for different systems.
+A directory with a name that means a system and nothing else is one system's
+too, beside a sibling that names none, where one of the two has all the files
+of the other, two or more: Windows' half keeps its project files there as well.
+`windows`, `mac`, `win` and `linux` mean other things as well, and are left to
+the older rule.
+
+Cases `a_set_of_files_for_systems_is_told_from_one_name` and
+`a_win32_directory_beside_its_portable_twin_is_windows`.
