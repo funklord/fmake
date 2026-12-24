@@ -1,3 +1,14 @@
+fmake (1.01-022) unstable; urgency=medium
+
+  * A function is found where a macro makes its name, as sox names its
+    formats.
+  * Files named for bsd, hpux, aix, sunos or osx, in a set with one for
+    this system, and a win32 directory beside one with the same files, are
+    left to the system they are for.
+  * A copy of gettext in intl/ is left out where the system has its own.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 07:58:58 +0100
+
 fmake (1.01-021) unstable; urgency=medium
 
   * Where two programs of a tree each define a function of the same name, a
