@@ -782,6 +782,7 @@ that had been green about nothing for five commits ·
 [730. A name that a macro makes](#730-a-name-that-a-macro-makes)
 [731. The copy of gettext in intl/](#731-the-copy-of-gettext-in-intl)
 [732. A D-Bus adaptor from its XML](#732-a-d-bus-adaptor-from-its-xml)
+[733. The moc output of the header that was read](#733-the-moc-output-of-the-header-that-was-read)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52965,3 +52966,22 @@ The rules are like section 695's: a dry run, an ejected build and a package need
 nothing of their own. featherpad and screengrab build.
 
 Case `a_dbus_adaptor_is_written_from_its_xml`.
+
+## 733. The moc output of the header that was read
+
+lxqt-notificationd has a `MainWindow` in `config/` and one in `test/`. Its
+`config/main.cpp` connects to a signal, so it asks for the class's meta-object
+by name, and two moc outputs define that: nothing built. Without the `connect`
+the same tree did, as `mainwindow.cpp` brought its own.
+
+A moc output is written from one header, and the depfile says which of the two
+the asking source opened. That is what the compiler read, not a likeness of
+names or paths, so it decides, where section 15 has the include graph only
+suggest. It is for moc's output alone: any other file says nowhere which
+declaration it defines. Two sources in one program that opened different ones
+are refused, and so are the classes' own sources, as before.
+
+The stanza offered for such a tree listed the other program's moc output. It
+lists none now: a declared target is given its own.
+
+Case `the_moc_output_of_the_header_that_was_read_is_linked`.

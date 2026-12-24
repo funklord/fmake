@@ -15055,8 +15055,28 @@ def header_says(cur, sym, providers, root_unit):
 	return took
 
 
+def moc_that_is_meant(cur, providers, made_from):
+	"""The moc output for the class `cur' was compiled with, or None.
+
+    Two programs of a tree each have a MainWindow, and moc writes its
+    staticMetaObject from the one header that declares it. A source that
+    opened one of the two headers and not the other means that class: it is
+    what the compiler read, and not a likeness between names, so section 15
+    has nothing against it (section 733). Moc's output alone, since any
+    other file says nowhere which declaration it is the definition of.
+    """
+	if not cur.dep or not all(p.rel in made_from for p in providers):
+		return None
+	root = cur.abs[:len(cur.abs) - len(cur.rel)]
+	opened = {os.path.normpath(os.path.join(root, d))
+	          for d in parse_depfile(cur.dep) or ()}
+	hits = [p for p in providers
+	        if os.path.normpath(os.path.join(root, made_from[p.rel])) in opened]
+	return hits[0] if len(hits) == 1 else None
+
+
 def close_over_symbols(root_unit, units, forced=(), forced_why=None,
-                       via=None, withheld=None, settle=None):
+                       via=None, withheld=None, settle=None, made_from=None):
 	"""Transitive closure from a root object over undefined symbols.
 
     `forced` units seed the closure alongside the root. They are what nothing
@@ -15067,6 +15087,8 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
     `settle', given (the unit that asks, the symbol, its providers), says
     which of several is meant, or None: for the stanza a refusal offers,
     never for a link.
+
+    `made_from' is {a moc output: its header}, see `moc_that_is_meant'.
 
     `via' is {symbol: where} for what the root needs because something
     other than its own code says so -- a linker script's ENTRY -- so the
@@ -15108,6 +15130,7 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 		linked_weak |= u.weak
 	frontier = list(seeds)
 	settled = {}        # {symbol: its providers}, where `settle' said one
+	by_header = {}      # and where the header that was read did
 
 	while frontier:
 		cur = frontier.pop()
@@ -15134,6 +15157,9 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 					cl.over.setdefault(_ours[0].rel, set()).update(
 					    p.rel for p in providers if p is not _ours[0])
 					providers = _ours
+				elif _moc := moc_that_is_meant(cur, providers, made_from or {}):
+					by_header[sym] = providers
+					providers = [_moc]
 				elif settle:
 					_said = settle(cur, sym, providers)
 					if _said:
@@ -15172,6 +15198,10 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 	for sym, providers in sorted(settled.items()):
 		if len({settle(u, sym, providers)
 		        for u in cl.link if sym in u.undef}) > 1:
+			cl.ambiguous.append((sym, [p.rel for p in providers]))
+	for sym, providers in sorted(by_header.items()):
+		if len({moc_that_is_meant(u, providers, made_from)
+		        for u in cl.link if sym in u.undef} - {None}) > 1:
 			cl.ambiguous.append((sym, [p.rel for p in providers]))
 
 	for u in cl.link:
@@ -21596,8 +21626,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		for job in moc_jobs:
 			job["deps"] = sorted(
 			    _hdr_graph.reachable_headers([job["src"]]))
-	for job in moc_jobs:
-		generated_from[job["out"]] = job["src"]
+	_mocs = {job["out"]: job["src"] for job in moc_jobs}
+	generated_from.update(_mocs)
 	# Swept before the guard, not inside it: a tree that stops using Qt
 	# altogether is exactly the case where every moc output is stale, and a
 	# check for Q_OBJECT is the one thing that would skip it.
@@ -24618,7 +24648,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				closures[t] = close_over_symbols(_root_unit(t),
 				                                 schema_pool(t), forced_here,
 				                                 forced_why, _via,
-				                                 root_interposers)
+				                                 root_interposers,
+				                                 made_from=_mocs)
 				# A resource is asserted, not deduced -- nothing references
 				# the object. Which program gets it comes from which of its
 				# files opened it, so the closure has to exist before the
@@ -24640,7 +24671,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					closures[t] = close_over_symbols(
 					    _root_unit(t), schema_pool(t),
 					    forced_here + [units[o] for o in sorted(add)], extra_why,
-					    _via, root_interposers)
+					    _via, root_interposers, made_from=_mocs)
 			else:
 				members = [u for u in pool
 				           if u.rel == t.rel or u.rel not in other_roots]
@@ -25143,7 +25174,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 					        or (_one[0] if len(_one) == 1 else None))
 				_cl = close_over_symbols(
 				    _root_unit(t), schema_pool(t), forced, forced_why,
-				    None, root_interposers, _settle)
+				    None, root_interposers, _settle, made_from=_mocs)
 				_heard[t] = None if _cl.ambiguous else _cl
 			mine = [p for p in providers if p in reach]
 			if _heard.get(t):
@@ -25181,7 +25212,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			if t.name in seen_stanza:
 				continue
 			seen_stanza.add(t.name)
-			members = sorted(r for r in reach if r in proj.src_set)
+			# Without moc's output, which a declared target is given by
+			# the headers of its own sources: of two programs that each
+			# have a MainWindow, one was offered the other's.
+			members = sorted(r for r in reach
+			                 if r in proj.src_set and r not in _mocs)
 			# `root' as well as `sources', and it is not decoration.
 			# A section is matched to a discovered target by NAME, and
 			# the name here may be one fmake invented: where an
