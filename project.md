@@ -53102,4 +53102,35 @@ ahead of such a one, and has a header name in common with it, is passed as
 `-iquote` too, in its own place, beside the `-I` it had. The directories that
 fmake writes headers in stay ahead of both (section 623).
 
-Case `a_directory_searched_for_quotes_only_keeps_its_place`.
+**A value that the build file states is given**, where it was left for the
+reader to find. It is still said and not applied (section 717).
+
+- `AC_INIT([volumeicon], [0.5.1])` is `VERSION="0.5.1"`.
+- qmake's `$$VERSION`, where the same file gives it one value (qtpass).
+- A file that a Makefile includes is read as a part of it. mtpaint's configure
+  writes its flags in `_conf.txt`, and nothing was said of `MT_VERSION`.
+- What configure passes with no `config.h`: openbox's `config.status` has every
+  macro in it, strings among them, and only a list without a quote was read.
+
+- A value with a `'` in it is given in double quotes. volumeicon's
+  `"xterm -e 'alsamixer'"` was offered inside single ones, which is no TOML.
+
+**`-fcommon` is offered where one copy has a value** (section 702). mtpaint
+defines some two hundred variables in a header with no `extern`, and gives a few
+of them a value in one source. `-fcommon` merges those too. Of so many names
+eight are shown.
+
+Following what fmake says and nothing else, openbox, wmctrl, xpad, xsel, i3lock
+and stalonetray build at the second try.
+
+**A function that the tree defines under a macro is no library's.** mtpaint's
+`cpick.c` compiles to nothing without `U_CPICK_MTPAINT`, which its configure
+passes, and the link was told to name a library. The file, the macro and the
+line that passes it are said.
+
+Noted, not done: qtpass asks for `Q_INIT_RESOURCE(qmake_qmake_qm_files)`, the
+resource that qmake makes of the translations with `embed_translations`.
+
+Cases `a_directory_searched_for_quotes_only_keeps_its_place` and
+`a_function_under_a_macro_is_not_a_librarys`, and more in those of sections 693,
+702 and 723.

@@ -12120,6 +12120,23 @@ def _build_file_define(name, root, blame):
 				except OSError:
 					continue
 				m = re.search(pat, text, flags)
+				if not m and "Makefile" in files:
+					# What it includes is a part of it: mtpaint's
+					# configure writes its flags in _conf.txt.
+					for inc in RE_MAKE_INCLUDE.findall(text)[:20]:
+						near = os.path.normpath(os.path.join(d, inc))
+						if near.startswith("..") or os.path.isabs(near):
+							continue
+						try:
+							with open(os.path.join(root, near),
+							          errors="replace") as fh:
+								more = fh.read(4 << 20)
+						except OSError:
+							continue
+						m = re.search(pat, more, flags)
+						if m:
+							text, d, f = more, "", near
+							break
 				if not m:
 					continue
 				# The line the name is on, which for a call spread
@@ -12131,6 +12148,8 @@ def _build_file_define(name, root, blame):
 	return None
 
 
+RE_MAKE_INCLUDE = re.compile(r"^[ ]*[-s]?include[ \t]+([\w./+-]+)[ \t]*$",
+                             re.M)
 RE_BUILD_VARIABLE = re.compile(r"\$[({](\w+)[)}]")
 RE_FIXED_VALUE = re.compile(r'"[^"$@`\\\n]*"|[\w.+-]+')
 
@@ -12183,10 +12202,19 @@ def configured_commands(root):
 			          errors="replace") as fh:
 				text = fh.read()
 			# Before autoconf 2.62 it is a line of sed: lynx's.
-			m = (re.search(r'^S\["DEFS"\]="([^"\\]*)"$', text, re.M)
-			     or re.search(r"^s(?P<by>[%,|])@DEFS@(?P=by)([^\\%,|\n]*)"
-			                  r"(?P=by)", text, re.M))
-			take(shlex.split(m.group(m.lastindex)) if m else ())
+			m = re.search(r"^s(?P<by>[%,|])@DEFS@(?P=by)([^\\%,|\n]*)"
+			              r"(?P=by)", text, re.M)
+			defs = m.group(2) if m else ""
+			# awk's strings after it, and one for every 148 characters.
+			# With no config.h the whole of it is here, each string in
+			# escaped quotes: openbox's and wmctrl's.
+			one = r'"((?:[^"\\\n]|\\.)*)"'
+			m = re.search(r'^S\["DEFS"\]=((?:' + one + r'(?:\\\n)?)+)$',
+			              text, re.M)
+			if m:
+				defs = re.sub(r"\\(.)", r"\1", "".join(
+				    re.findall(one, m.group(1))))
+			take(shlex.split(defs))
 		except (OSError, ValueError):
 			pass
 	for d in dirs:
@@ -12254,13 +12282,66 @@ def forced_header(root, blames, hdrs, given):
 	return None
 
 
+def toml_text(value):
+	"""A string as fmake.toml takes it: in single quotes, where a backslash
+    is itself, or in double ones where it has a single quote in it, as
+    volumeicon's "xterm -e 'alsamixer'" has."""
+	return json.dumps(value) if "'" in value else f"'{value}'"
+
+
 def _configured_define(name, defines):
 	"""`NAME=value' where every command that defines `name' agrees, or None."""
 	said = defines.get(name, ())
 	if len(said) != 1:
 		return None
 	one = next(iter(said))
-	return one if "=" in one and "'" not in one else None
+	return one if "=" in one else None
+
+
+def _ac_init_value(name, text):
+	"""What AC_INIT makes of one of its own macros, where that is written
+    out, or None: `AC_INIT([volumeicon], [0.5.1])' is VERSION="0.5.1"."""
+	m = (re.search(r"^[ \t]*AC_INIT\(([^()]*,[^()]*)\)", text, re.M)
+	     # Before autoconf 2.5, when AC_INIT named a file.
+	     or re.search(r"^[ \t]*AC_INIT\([^,()]*\)(?:.*\n)*?[ \t]*"
+	                  r"AM_INIT_AUTOMAKE\(([^()]*,[^()]*)\)", text, re.M))
+	if not m:
+		return None
+	args = [a.strip() for a in m.group(1).split(",")]
+	args = [a[1:-1].strip() if a[:1] == "[" and a[-1:] == "]" else a
+	        for a in args] + [""] * 5
+	title, version, bugs, tar, url = args[:5]
+	tar = tar or re.sub(r"[^a-z0-9_]", "-",
+	                    re.sub(r"^GNU ", "", title).lower())
+	value = {"PACKAGE_NAME": title, "PACKAGE_STRING": f"{title} {version}",
+	         "PACKAGE_VERSION": version, "VERSION": version,
+	         "PACKAGE_BUGREPORT": bugs, "PACKAGE_URL": url,
+	         "PACKAGE_TARNAME": tar, "PACKAGE": tar}.get(name)
+	if not value or re.search(r"[\[\]$`\"'\\@\n]", title + version + value):
+		return None
+	return f'{name}="{value}"'
+
+
+def _qmake_define(name, line, text):
+	"""`NAME=value' of a qmake DEFINES line, or None where it is computed.
+
+    There are four ways to quote a string there. What tells one from a
+    number is a quote with a backslash before it.
+    """
+	m = re.search(r"(?<![\w$({])" + re.escape(name)
+	              + r"""=([\\"']*)([^\\"'\s]+)([\\"']*)(?=\s|$)""", line)
+	if not m:
+		return None
+
+	def variable(v):
+		said = set(re.findall(r"^[ \t]*" + re.escape(v.group(1))
+		                      + r"[ \t]*=[ \t]*([^\s#]+)[ \t]*(?:#.*)?$",
+		                      text, re.M))
+		return said.pop() if len(said) == 1 else "$"
+	value = re.sub(r"\$\$\{?(\w+)\}?", variable, m.group(2))
+	if not re.fullmatch(r"[\w.+-]+", value):
+		return None
+	return f'{name}="{value}"' if "\\" in m.group(1) else f"{name}={value}"
 
 
 def _fixed_define(name, place, line, root):
@@ -12284,6 +12365,11 @@ def _fixed_define(name, place, line, root):
 	except OSError:
 		return None
 	base = os.path.basename(path)
+	if base in ("configure.ac", "configure.in"):
+		return (_ac_init_value(name, text) if name in _AC_INIT_NAMES
+		        and re.match(r"A[CM]_INIT", line) else None)
+	if base.endswith((".pro", ".pri")):
+		return _qmake_define(name, line, text)
 	meson = base == "meson.build"
 	cmake = base == "CMakeLists.txt" or base.endswith(".cmake")
 	m = (re.search(r"\bproject\s*\([^)]*?\bversion\s*:\s*'([^'\n]+)'", first)
@@ -14543,7 +14629,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				_fixed = [_configured_define(n, _told)
 				          or _fixed_define(n, _p, _l, root)
 				          for n, _p, _l in _given]
-				_fill = ", ".join(f"'{v or n + '=...'}'"
+				_fill = ", ".join(toml_text(v or n + "=...")
 				                  for n, v in zip(_names, _fixed))
 				note(f"[project] defines = [{_fill}] in {CONF_FILE} says "
 				     f"it here" + ("" if all(_fixed) else
@@ -14582,12 +14668,12 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			     + (f"; {_lrest} more with -v" if _lrest else ""))
 		_more = [d for n, ds in sorted(_told.items())
 		         if n not in _mine and n != "NDEBUG" and len(ds) == 1
-		         for d in ds if "'" not in d]
+		         for d in ds]
 		if _more:
 			note(f"the build this tree has configured passes "
 			     f"{len(_more)} macro{'s' if len(_more) > 1 else ''} that "
 			     f"this one does not: [project] defines = "
-			     f"[{', '.join(repr(d) for d in _more)}] in {CONF_FILE}")
+			     f"[{', '.join(toml_text(d) for d in _more)}] in {CONF_FILE}")
 		# One line for all of them. A vendored library with its own include
 		# layout produces a group per header -- thorvg gave ten -- and
 		# collecting them by hand to re-run is work fmake has already done.
@@ -14927,13 +15013,15 @@ def macho_weak(path):
 
 
 def uninitialised_everywhere(dups, failed, cfg):
-	"""Whether each definition of every duplicate is uninitialised data.
+	"""Whether every duplicate is data that at most one file gives a value.
 
     nm's `B': in .bss, so no file gave it a value. Those are what a header
     that leaves out `extern' produces in every file that includes it, and
-    what -fcommon merges. One that has a value, or is code, is a real
-    second definition, and gets no such advice. Read again here, on the
-    way to reporting a failure, since the scan keeps names and not kinds.
+    what -fcommon merges, also with one definition that has a value, as
+    mtpaint's memory.c has for some of its two hundred. A second value, or
+    code, is a real second definition, and gets no such advice. Read again
+    here, on the way to reporting a failure, since the scan keeps names and
+    not kinds.
     """
 	if not dups:
 		return False
@@ -14950,9 +15038,13 @@ def uninitialised_everywhere(dups, failed, cfg):
 		for line in r.stdout.splitlines():
 			word = line.split()
 			if len(word) >= 2 and word[0] in dups:
-				kinds.setdefault(word[0], set()).add(word[1])
-	return (set(kinds) == set(dups)
-	        and all(k == {"B"} for k in kinds.values()))
+				kinds.setdefault(word[0], []).append(word[1])
+	# A const one is in .rodata with a value or without, so its letter says
+	# nothing: it goes with the others, where there are any (mtpaint's).
+	told = [k for k in kinds.values() if set(k) != {"R"}]
+	return (set(kinds) == set(dups) and bool(told)
+	        and all("B" in k and set(k) <= {"B", "D"} and k.count("D") < 2
+	                for k in told))
 
 
 def read_symbols(units, cfg, jobs):
@@ -18576,6 +18668,36 @@ def guard_macros(guard):
 			        and not re.fullmatch(r"__\w+__", name)):
 				out.append(name)
 	return out
+
+
+def guarded_definitions(names, root, scans):
+	"""[(source, macro, [names])] for functions that a source in this tree
+    defines only with a macro defined.
+
+    mtpaint has two colour pickers, and its cpick.c holds its own under
+    `#ifdef U_CPICK_MTPAINT', which its configure passes. The file compiles
+    without, to nothing, and the link then misses what no library has.
+    """
+	out = {}
+	for rel, scan in sorted(scans.items()):
+		mine = names.intersection(scan.get("defs") or ())
+		if not mine or os.path.splitext(rel)[1] in (*CRATE_EXTS, *HDR_EXTS):
+			continue
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		for name in sorted(mine):
+			at = re.compile(r"[ \t]*(?!return\b|else\b)(?:[^\W\d][\w \t*]*"
+			                r"[ \t*])?" + re.escape(name)
+			                + r"[ \t]*\([^;{]*(?:\{.*)?$")
+			for guard in include_guards(text, at).values():
+				macros = guard_macros(guard)
+				if macros and not RE_PLATFORM_MACRO.search(guard):
+					out.setdefault((rel, macros[0]), []).append(name)
+					break
+	return [(rel, macro, said) for (rel, macro), said in out.items()]
 
 
 def compiled_away_includes(cl, opened, incdirs, scans=None, root=None):
@@ -27127,7 +27249,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# chose: the linker names objects under .fmake/obj/<hash>/, and a
 		# reader needs the sources. Strong definitions only, since a weak
 		# one is a legitimate duplicate and section 3 already allows it.
-		_dup_here = {}
+		_dup_here, _absent = {}, set()
 		for _n, _cl, _r, _c, _dups in failed:
 			for _sym in _dups:
 				_who = sorted(u.rel for u in _cl.link
@@ -27240,6 +27362,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				note(f"resolved to: {' '.join(res['ldflags'])}")
 			missing = res["unresolved"] if res else sorted(cl.external)
 			if missing:
+				_absent.update(missing)
 				note(f"no {describe_identity(res.get('ident') if res else None)}"
 				     f" library exports: {', '.join(missing[:6])}"
 				     + (" ..." if len(missing) > 6 else ""))
@@ -27609,19 +27732,22 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			# first to object. Measured with two situ schemas whose
 			# generated code shares a helper: `multiple definition of
 			# common_check', and then an offer to name a library.
-			for _sym, _who in sorted(_dup_here.items()):
+			_dhead, _drest = capped(sorted(_dup_here.items()), 8)
+			for _sym, _who in _dhead:
 				note(f"{_sym} is defined by "
 				     + ", ".join(_who[:3])
 				     + (f" and {len(_who) - 3} more" if len(_who) > 3
 				        else "")
 				     + ", and both are in this program")
+			if _drest:
+				note(f"... and {_drest} more names (-v for all)")
 			if uninitialised_everywhere(_dup_here, failed, cfg):
 				# ninvaders' header says `int level;' with no extern,
 				# so every file including it defines one. C compilers
 				# merged those until gcc 10 made -fno-common the
 				# default (section 702).
-				note("every copy is data with no value, as a header "
-				     "writes `int x;' without extern: compilers merged "
+				note("these are data that a header defines with `int "
+				     "x;', without extern: compilers merged "
 				     "those until gcc 10, and [project] cflags = "
 				     f"[\"-fcommon\"] in {CONF_FILE} still does")
 			note("nothing is missing here, so --ldflags is not the "
@@ -27648,6 +27774,25 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			            "ar", cfg.ar_configured)) else "")
 			     + ", so check that it can write the output and read "
 			       "every object named above")
+		elif _shut := guarded_definitions(_absent, root, scans):
+			_shead, _srest = capped(_shut, 6)
+			for _where, _macro, _names in _shead:
+				_told, _held = capped(_names, 3)
+				_by = _build_file_define(_macro, root, _where)
+				note(f"{', '.join(_told)}"
+				     + (f" and {_held} more" if _held else "")
+				     + f" {'is' if len(_names) == 1 else 'are'} in {_where}, "
+				       f"only with {_macro} defined"
+				     + (f", which {_by[0]} passes" if _by else ""))
+			if _srest:
+				note(f"... and {_srest} more files (-v for all)")
+			_macros = sorted({m for _w, m, _n in _shut})
+			note(f"[project] defines = "
+			     f"[{', '.join(toml_text(m) for m in _macros)}] in "
+			     f"{CONF_FILE} compiles them; where that is one choice of "
+			     f"several, take the one meant")
+			if _absent - {n for _w, _m, ns in _shut for n in ns}:
+				note("the rest may be a library's: --ldflags names one")
 		elif name_unfound_libs([t for t in wanted
 		                        if t.filename in {f[0] for f in failed}],
 		                       cfg, conf.ldflags(), root):

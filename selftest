@@ -4622,11 +4622,24 @@ def data_a_header_defines_in_every_file_names_fcommon(t):
 	if r.returncode == 0:
 		raise Skip("this compiler still merges common symbols")
 	check("-fcommon" in out, f"the merge that used to happen was not named: {out}")
+	# One of them may have a value, as in mtpaint's memory.c, and of two
+	# hundred names a few are shown (section 737).
+	more = "".join(f"int more{i};\n" for i in range(20))
+	t.write("game.h", "int level;\nint ships;\nconst char dots[4];\n" + more)
+	t.write("a.c", '#include "game.h"\nint level = 3;\n'
+	        "int a(void){ return level; }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("-fcommon" in out, f"one value among them, and no advice: {out}")
+	check(out.count("and both are in this program") == 8
+	      and "and 15 more names" in out,
+	      f"every name of many was written out: {out}")
 	t.write("fmake.toml", '[project]\ncflags = ["-fcommon"]\n')
 	r = t.fmake()
 	check(r.returncode == 0, f"the advice does not work: {r.stdout}{r.stderr}")
 	os.unlink(os.path.join(t.dir, "fmake.toml"))
 	t.write("game.h", "int level = 1;\nint ships;\n")
+	t.write("a.c", '#include "game.h"\nint a(void){ return level; }\n')
 	out = t.fmake()
 	out = out.stdout + out.stderr
 	check("both are in this program" in out and "-fcommon" not in out,
@@ -4741,6 +4754,43 @@ def a_directory_searched_for_quotes_only_keeps_its_place(t):
 	check(0 <= ej.find("-iquote.") < ej.find("-iquoteobt")
 	      or 0 <= ej.find("-iquote. ") < ej.find("obt "),
 	      f"the ejected Makefile has them the other way: {ej[-1500:]}")
+
+
+@case
+def a_function_under_a_macro_is_not_a_librarys(t):
+	"""Section 737. mtpaint's cpick.c compiles to nothing without a macro
+	that its configure passes, and the link that missed its functions was
+	told to name a library.
+
+	The controls: a function under a platform's macro, which nobody is to
+	define, and a call to it under a macro, which defines nothing."""
+	t.write("pick.h", "int pick(void);\nint pick_more(int);\n")
+	t.write("pick.c", '#include "pick.h"\n#ifdef USE_PICK\n'
+	        "int pick(void)\n{\n\treturn 0;\n}\nint pick_more(int a) "
+	        "{ return a; }\n#endif\nint picked;\n")
+	t.write("main.c", '#include "pick.h"\n'
+	        "int main(void){ return pick() + pick_more(0); }\n")
+	t.write("Makefile", "CFLAGS = -O2 -DUSE_PICK\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "pick, pick_more are in pick.c, only with "
+	      "USE_PICK defined, which Makefile:1 passes" in out
+	      and "missing libraries" not in out,
+	      f"the macro was not named: {out}")
+	line = re.search(r"\[project\] (defines = \[.*?\])", out).group(1)
+	t.write("fmake.toml", f"[project]\n{line}\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"and it does not help: {r.stdout}{r.stderr}")
+
+	t.write("fmake.toml", "")
+	t.write("pick.c", '#include "pick.h"\n#ifdef _WIN32\n'
+	        "int pick(void) { return 0; }\n#endif\n"
+	        "#ifdef USE_PICK\nint other(void) {\n\treturn pick_more(1);\n}\n"
+	        "#endif\nint picked;\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and "only with" not in out,
+	      f"a macro was offered that does not help: {out}")
 
 
 @case
@@ -4954,6 +5004,39 @@ def a_macro_the_trees_own_build_passes_is_shown_where_it_is_passed(t):
 	out = said_with("configure.ac", "dnl\nAC_INIT(moon, 1.0)\n")
 	check("configure.ac:2: AC_INIT(moon, 1.0)" in out,
 	      f"PACKAGE_NAME was not traced to AC_INIT: {out}")
+
+	check("defines = ['PACKAGE_NAME=\"moon\"']" in out,
+	      f"and its value is written there: {out}")
+	out = said_with("configure.ac", "AC_INIT([moon], [m4_esyscmd([v])])\n"
+	                "AM_INIT_AUTOMAKE([foreign, -Wall])\n")
+	check('moon"' not in out and 'foreign"' not in out,
+	      f"a value was taken from a line that is not simple: {out}")
+
+	# qmake's, by the ways there are to quote a string, and a computed one
+	# (section 737).
+	t.write("main.c", "#include <stdio.h>\n"
+	        "int main(void){ puts(APP_WORD); return 0; }\n")
+	for given, want in (
+	        (r'"APP_WORD=\"\\\"$$VERSION\\\"\""', '="1.4.0"'),
+	        (r'APP_WORD=\\\"$${VERSION}\\\"', '="1.4.0"'),
+	        ("APP_WORD=$$VERSION", "=1.4.0"),
+	        (r'APP_WORD=\\\"$$system(date)\\\"', "=...")):
+		out = said_with("x.pro", f"VERSION = 1.4.0\nDEFINES += {given}\n")
+		check(f"defines = ['APP_WORD{want}']" in out,
+		      f"{given} was not read as {want}: {out}")
+
+	# A value with a single quote in it, as TOML takes it (volumeicon).
+	out = said_with("Makefile", "CFLAGS = -DAPP_WORD=\\\"xterm\\ -e\\ \\'a\\'\\\"\n")
+	line = re.search(r"\[project\] (defines = \[.*?\]) in fmake\.toml", out)
+	check(line and tomllib.loads(line.group(1))
+	      == {"defines": ["APP_WORD=\"xterm -e 'a'\""]},
+	      f"what it says to write is not TOML: {out}")
+
+	# mtpaint's configure writes the flags in a file its Makefile includes.
+	t.write("_conf.txt", "CFLAG = -O2 -DAPP_WORD='\"hi you\"'\n")
+	out = said_with("Makefile", "include _conf.txt\nCFLAGS = $(CFLAG)\n")
+	check("_conf.txt:1: " in out and "['APP_WORD=\"hi you\"']" in out,
+	      f"what the Makefile includes was not read: {out}")
 
 	# And a header only configure.ac names: autoheader writes even its
 	# template, so a checkout has no config.h.in (cmatrix).
@@ -51300,6 +51383,15 @@ def what_configure_passes_for_every_file_is_said(t):
 	r = t.fmake()
 	line = "defines = ['HAVE_CONFIG_H']"
 	check(line in r.stdout + r.stderr,
+	      f"what configure passes is not said: {r.stdout}{r.stderr}")
+	# With no config.h it is every macro, strings among them, in as many of
+	# awk's strings as it takes: openbox (section 737).
+	t.write("config.status",
+	        r'S["DEFS"]="-DPACKAGE_NAME=\\\"my\\ app\\\" -DHAVE_ST"' "\\\n"
+	        '"DIO_H=1"\nS["LIBS"]=""\n')
+	r = t.fmake()
+	check("""defines = ['HAVE_STDIO_H=1', 'PACKAGE_NAME="my app"']"""
+	      in r.stdout + r.stderr,
 	      f"what configure passes is not said: {r.stdout}{r.stderr}")
 	# As autoconf wrote it before 2.62, which lynx still ships.
 	t.write("config.status", "s%@LIBS@%%g\ns%@DEFS@%-DHAVE_CONFIG_H%g\n")
