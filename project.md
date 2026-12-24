@@ -52809,8 +52809,10 @@ depended on what else was built in the same run.
 A function that a program takes from a file outside its own include graph is
 now looked for as if it were missing. What appears to define it is compiled,
 and the check of section 3 sees both. One definition is shared as before. A
-file that the program's own headers lead to is not questioned. C names only: a
-C++ method's name alone matches too much, and its class is in the symbol.
+file that the program's own headers lead to is not questioned. C++ is asked for
+by the class as well as the name, since a method's name alone matches too much:
+`View::draw` is looked for where a member of `View` is defined, not wherever
+something draws.
 
 The cost is a compile for each such file, and a tree that was built with the
 wrong one of two is now refused, with a stanza where one can be offered.

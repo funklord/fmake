@@ -51396,6 +51396,33 @@ def another_programs_function_is_not_taken_unasked(t):
 	check(r.returncode == 0 and t.run("pnag").returncode == 2,
 	      f"the program with one of its own: {r.stdout}{r.stderr}")
 
+	# In C++ by the class as well: another class's draw() is no rival, and
+	# is not compiled to find that out.
+	view = "struct View { View(); int draw(); int v; };\n"
+	for what, own, rival in (
+	        ("a method", "View::View() : v(1) {}\n"
+	                     "int View::draw(){ return v; }\n", True),
+	        ("a method of another class", "struct Else { int draw(); };\n"
+	                     "int Else::draw(){ return 1; }\n", False)):
+		u = Tree("borrowed-cxx")
+		try:
+			u.write("bar/main.cpp", view + "int main(){ View w; "
+			        "return w.draw(); }\n/** @target pbar */\n")
+			u.write("bar/own.cpp", (view if rival else "") + own)
+			u.write("nag/draw.hpp", "#pragma once\n" + view)
+			u.write("nag/draw.cpp", '#include "draw.hpp"\n'
+			        "View::View() : v(2) {}\nint View::draw(){ return v; }\n")
+			u.write("nag/main.cpp", '#include "draw.hpp"\nint main()'
+			        "{ View w; return w.draw(); }\n/** @target pnag */\n")
+			r = u.fmake()
+			out = r.stdout + r.stderr
+			check((r.returncode != 0 and "more than one file" in out)
+			      if rival else (r.returncode == 0
+			                     and "bar/own.cpp not compiled" in out),
+			      f"{what}: {out}")
+		finally:
+			u.cleanup()
+
 
 @case
 def the_headers_of_a_file_found_by_a_symbol_are_followed(t):

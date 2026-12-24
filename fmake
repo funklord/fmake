@@ -15039,6 +15039,42 @@ def widen_past_libraries(symbols, theirs, pool_units, owners_of):
 	return [out[u.rel] for u in pool_units if u.rel in out]
 
 
+def appears_to_define(sym, scan):
+	"""The name under which a source defines this very symbol, or None.
+
+    `widen_candidates' asks less, since it looks for what is missing: a
+    method's name in any class, and the class of an argument. Here the
+    symbol is defined already, and a source is compiled only to learn that
+    it is another definition, so `View::draw' takes a draw and a member of
+    View. Of a mangled name, only what it is made of plainly: a template or
+    a name of the standard library answers None.
+    """
+	defs = scan.get("defs") or ()
+	if not sym.startswith("_Z"):
+		return next((x for x in sorted(symbol_tokens(sym)) if x in defs),
+		            None)
+	m = re.match(r"_Z(N[rVK]*)?(?=[1-9])", sym)
+	if not m:
+		return None
+	at, names = m.end(), []
+	while True:
+		n = re.match(r"[1-9]\d*", sym[at:])
+		if not n:
+			break
+		at += n.end()
+		names.append(sym[at:at + int(n.group())])
+		at += int(n.group())
+		if not m.group(1):
+			break
+	owners = scan.get("owners") or ()
+	if m.group(1) and re.match(r"[CD]\d", sym[at:]):
+		# Its constructor or destructor.
+		return names[-1] if names[-1] in owners else None
+	if names[-1] in defs and (len(names) == 1 or names[-2] in owners):
+		return names[-1]
+	return None
+
+
 def widen_candidates(symbols, pool_units):
 	"""(unit, the names it may define) for every unit worth compiling.
 
@@ -24344,8 +24380,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				        and u.rel not in reached[t]
 				        and u.rel not in generated
 				        and not u.rel.startswith(STATE_DIR + os.sep)):
-					borrowed |= {x for x in _asked & set(u.strong or ())
-					             if not x.startswith("_Z")}
+					borrowed |= _asked & set(u.strong or ())
 		borrowed -= tried_twice
 
 		def _owed_fragments():
@@ -24465,8 +24500,11 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# And by the name it is written under, where a macro renames it.
 		_as = {a for r in scans.values()
 		       for b, a in r.get("renames") or () if b in fresh}
+		_alike = [(u, sorted({appears_to_define(x, u.scan)
+		                      for x in borrowed} - {None}))
+		          for u in rest] if borrowed else []
 		extra += [(u, _names) for u, _names
-		          in widen_candidates(_as | borrowed, rest)
+		          in widen_candidates(_as, rest) + [a for a in _alike if a[1]]
 		          if not any(u is o for o, _n in extra)
 		          and not guess_already_failed(u.rel, _names)]
 		# And what the headers of a file that joined by a symbol lead to,
