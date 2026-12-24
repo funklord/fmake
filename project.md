@@ -779,6 +779,7 @@ that had been green about nothing for five commits ·
 [727. A main under another name](#727-a-main-under-another-name)
 [728. A submodule somebody moved](#728-a-submodule-somebody-moved)
 [729. Files for another system, by a set of names](#729-files-for-another-system-by-a-set-of-names)
+[730. A name that a macro makes](#730-a-name-that-a-macro-makes)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52904,3 +52905,27 @@ the older rule.
 
 Cases `a_set_of_files_for_systems_is_told_from_one_name` and
 `a_win32_directory_beside_its_portable_twin_is_windows`.
+
+## 730. A name that a macro makes
+
+sox has a table of some seventy formats, each a function in a file of its own,
+and no file has the function's name in it. fmake said that nothing in the tree
+appears to define them. They are written four ways, and each is followed now
+when the name is still asked for:
+
+- `LSX_FORMAT_HANDLER(aifc) {`, where the macro makes `lsx_##name##_format_fn`.
+  The scan keeps what a macro puts before and after its argument, and the uses
+  of macros at the start of a line.
+- `RAW_FORMAT(al, 8, 0, ALAW)`, which hands its argument to another macro that
+  makes the name.
+- `create_lpc10_decoder_state()`, which a header spells as another name.
+  Section 724 took such a macro only where the one name is inside the other, to
+  keep a chip's register names out of the cache; it is taken for any name in
+  lower case now.
+- `#define AMR_FORMAT_FN lsx_amr_wb_format_fn` in the source, and the body in a
+  header that it includes. A source that gives a macro the wanted name is tried.
+
+A wrong guess costs a compile, as with any file that is tried for a symbol, and
+the object says what it defines. sox builds with its configure step run.
+
+Case `a_name_a_macro_makes_leads_to_the_file_that_uses_it`.

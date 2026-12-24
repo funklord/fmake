@@ -274,7 +274,7 @@ SOUGHT_NAMES_MAX = 64
 # package is installed, removed or has its .pc rewritten in place, and the
 # entries written under the old stamp can never be read again.
 HEADER_SIGS_KEPT = 4
-CACHE_VER   = 11  # scans record the names a macro spells as main
+CACHE_VER   = 12  # scans record the names a macro makes of its argument
 
 class Lang:
 	"""One source language: how to compile it and what its text means.
@@ -1209,6 +1209,80 @@ RE_RENAME = re.compile(
     r'^[ \t]*#[ \t]*define[ \t]+([^\W\d]\w{2,})(?:\([^)\n]*\))?[ \t]+'
     r'(?!\1\b)(\w*\1\w*)(?:[ \t]*\([^)\n]*\))?[ \t]*$', re.M)
 
+# Or for a name in lower case, as sox's lpc10.h spells its
+# create_lpc10_decoder_state, and its amr-wb.c the AMR_FORMAT_FN that amr.h
+# then defines: a header of a chip's registers has any number for names in
+# capitals.
+RE_RENAME_LOWER = re.compile(
+    r'^[ \t]*#[ \t]*define[ \t]+([^\W\d]\w{4,})[ \t]+'
+    r'(?!\1\b)([a-z_][a-z0-9_]{4,})[ \t]*$', re.M)
+
+# A macro that makes a name of its argument, and a use of one at the start
+# of a line: sox's `#define LSX_FORMAT_HANDLER(name) ... lsx_##name##_format_fn'
+# and, in aifc.c, `LSX_FORMAT_HANDLER(aifc) {'.
+RE_ARG_MACRO = re.compile(
+    r'^[ \t]*#[ \t]*define[ \t]+([^\W\d]\w*)\(([^)\n]*)\)'
+    r'((?:[^\n\\]|\\\n|\\.)*)', re.M)
+RE_MACRO_CALL = re.compile(r'([^\W\d]\w*)[ \t]*\(([^()]*)\)')
+RE_PASTED = re.compile(r'(\w+(?:[ \t]*##[ \t]*\w+)+)')
+RE_MACRO_USE = re.compile(
+    r'^([^\W\d]\w*)[ \t]*\(([ \t]*\w+[ \t]*(?:,[^;{}()\n]*)?)\)'
+    r'[ \t]*(?=[;{\n])', re.M)
+
+
+def pasted_names(code):
+	"""[macro, which argument, before, after] of each name a macro makes.
+
+    And [macro, which argument, another, which of its arguments] where one
+    is handed on: sox's RAW_FORMAT(id, ...) ends in RAW_FORMAT0(id, ...).
+    """
+	made, handed = set(), set()
+	for macro, params, body in RE_ARG_MACRO.findall(code):
+		params = [p.strip() for p in params.split(",")]
+		for whole in RE_PASTED.findall(body) if "##" in body else ():
+			parts = re.split(r"[ \t]*##[ \t]*", whole)
+			at = [i for i, p in enumerate(parts) if p in params]
+			# One argument in a name of its own, or anything would match.
+			if len(at) != 1:
+				continue
+			pre, post = "".join(parts[:at[0]]), "".join(parts[at[0] + 1:])
+			if len(pre + post) > 2:
+				made.add((macro, params.index(parts[at[0]]), pre, post))
+		for other, args in RE_MACRO_CALL.findall(body):
+			# In capitals, as macros are and functions are not.
+			if other != macro and other.upper() == other:
+				for i, a in enumerate(args.split(",")):
+					if a.strip(" \t\n\\") in params:
+						handed.add((macro, params.index(a.strip(" \t\n\\")),
+						            other, i))
+	return sorted(made), sorted(handed)
+
+
+def macros_that_make(symbols, scans):
+	"""{(macro, which argument, its text): symbol}, through others' too."""
+	makes, through = {}, {}
+	for r in scans:
+		for macro, n, pre, post in r.get("pastes") or ():
+			for x in symbols:
+				if x.startswith(pre) and x.endswith(post) \
+				   and len(x) > len(pre) + len(post):
+					makes.setdefault((macro, n), {})[
+					    x[len(pre):len(x) - len(post)]] = x
+		for macro, n, other, i in r.get("handed") or ():
+			through.setdefault((other, i), set()).add((macro, n))
+	todo = list(makes)
+	while todo:                       # each adds a name, of finitely many
+		at = todo.pop()
+		for user in through.get(at, ()):
+			has = makes.setdefault(user, {})
+			if makes[at].keys() <= has.keys():
+				continue
+			has.update(makes[at])
+			todo.append(user)
+	return {(m, n, a): x for (m, n), d in makes.items()
+	        for a, x in d.items()}
+
+
 # A name that is another spelling of main: expat's xmltchar.h and
 # libdeflate's prog_util.h have `#define tmain main', and their programs
 # write `int tmain(int argc, tchar *argv[])'.
@@ -2000,6 +2074,7 @@ def scan_source(path):
 			                              _m.group(2)))
 	cond_macros.discard("defined")
 
+	pasted = pasted_names(code) if "#" in code else ([], [])
 	return {
 	    "incs":     incs,
 	    "cond_macros": sorted(cond_macros),
@@ -2034,8 +2109,13 @@ def scan_source(path):
 	    # everything anybody wrote by hand, which is nearly every file.
 	    "genby":    generated_by(comments),
 	    "defs":     sorted(defs),
-	    "renames":  sorted({(b, a) for a, b in RE_RENAME.findall(code)}),
+	    "renames":  sorted({(b, a) for a, b in RE_RENAME.findall(code)
+	                        + RE_RENAME_LOWER.findall(code)}),
 	    "main_as":  sorted(set(RE_MAIN_ALIAS.findall(code))),
+	    "pastes":   pasted[0],
+	    "handed":   pasted[1],
+	    "uses":     sorted({(m, tuple(a.strip() for a in args.split(",")))
+	                        for m, args in RE_MACRO_USE.findall(code)}),
 	    # The classes this defines a member of, out of line, and the
 	    # namespaces it opens: who a file that replaces a library's own
 	    # function names, where one that overrides it in a class of its
@@ -24575,11 +24655,20 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# And by the name it is written under, where a macro renames it.
 		_as = {a for r in scans.values()
 		       for b, a in r.get("renames") or () if b in fresh}
+		# Or by the argument of a macro that makes the name of it.
+		_made = macros_that_make(fresh, scans.values())
+		_by_use = [(u, sorted({_made[m, n, a] for m, args in u.scan["uses"]
+		                       for n, a in enumerate(args)
+		                       if (m, n, a) in _made}
+		                      | {b for b, _a in u.scan.get("renames") or ()
+		                         if b in fresh}))
+		           for u in rest]
 		_alike = [(u, sorted({appears_to_define(x, u.scan)
 		                      for x in borrowed} - {None}))
 		          for u in rest] if borrowed else []
 		extra += [(u, _names) for u, _names
-		          in widen_candidates(_as, rest) + [a for a in _alike if a[1]]
+		          in widen_candidates(_as, rest)
+		          + [a for a in _by_use + _alike if a[1]]
 		          if not any(u is o for o, _n in extra)
 		          and not guess_already_failed(u.rel, _names)]
 		# And what the headers of a file that joined by a symbol lead to,

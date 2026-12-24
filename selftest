@@ -51549,6 +51549,39 @@ def a_win32_directory_beside_its_portable_twin_is_windows(t):
 	      f"one of two was chosen: {r.stdout}{r.stderr}")
 
 
+@case
+def a_name_a_macro_makes_leads_to_the_file_that_uses_it(t):
+	"""Section 730. sox writes `LSX_FORMAT_HANDLER(aifc) {', and nothing
+	appeared to define lsx_aifc_format_fn. The control: a file that uses the
+	macro for a name nobody asks for is not compiled. And through a macro
+	that hands its argument to another, as sox's RAW_FORMAT does."""
+	t.write("fmt.h", "#define HANDLER(name) \\\n"
+	        "\tint fmt_##name##_fn(void); \\\n\tint fmt_##name##_fn(void)\n"
+	        "int fmt_aifc_fn(void);\n")
+	t.write("raw.h", '#include "fmt.h"\n#define RAW(id, size) \\\n'
+	        "\tenum { SIZE = size }; \\\n\tRAW0(id, size)\n"
+	        "#define RAW0(id, size) \\\n"
+	        "\tint fmt_ ## id ## _fn(void) { return size; }\n")
+	t.write("al.c", '#include "raw.h"\nRAW(al, 4)\n')
+	# A template: the source names the function, the header has its body.
+	t.write("amr.h", "int AMR_FN(void) { return 100; }\n")
+	t.write("wide.c", "#define AMR_FN fmt_wide_fn\n#include \"amr.h\"\n")
+	# And under another name altogether, by a macro.
+	t.write("lpc.h", "#define create_state fmt_lpc_create\n")
+	t.write("lpc.c", '#include "lpc.h"\nint create_state(void)'
+	        "{ return 1; }\n")
+	t.write("main.c", "int fmt_aifc_fn(void), fmt_al_fn(void);\n"
+	        "int fmt_wide_fn(void), fmt_lpc_create(void);\n"
+	        "int main(void){ return fmt_aifc_fn() * 10 + fmt_al_fn()"
+	        " + fmt_wide_fn() + fmt_lpc_create(); }\n"
+	        "/** @target prog */\n")
+	t.write("one.c", '#include "fmt.h"\nHANDLER(aifc)\n{\n\treturn 7;\n}\n')
+	t.write("two.c", '#include "fmt.h"\nHANDLER(wav) {\n\treturn 8;\n}\n')
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 175
+	      and "two.c" not in compiled(r), f"{r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):
