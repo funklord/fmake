@@ -52746,9 +52746,10 @@ climbs, sway's `../include/config.h`. In a configured tree a macro's value is
 read from the Makefile before configure.ac (pv's `LOCALEDIR`). A make line that goes on to the next has its
 macro's value read. A template in a configured tree names the make rule.
 
-Noted, not done: a name that a header defines only under a macro the Makefile
-passes (entr's `INOTIFY_MAX_USER_WATCHES`, under `_LINUX_PORT`) is reported as
-undeclared, with no word of the macro.
+A name that a header defines only under a macro the Makefile passes (entr's
+`INOTIFY_MAX_USER_WATCHES`, under `_LINUX_PORT`) names the header's line, the
+macro and the Makefile's, as a function declared there does since section 721.
+entr builds by what fmake says.
 
 Cases `a_directory_for_each_system_is_one_choice`,
 `of_several_the_one_named_for_this_system_is_linked` and

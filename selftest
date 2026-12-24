@@ -50942,6 +50942,17 @@ def a_function_the_trees_own_header_guards_names_the_macro(t):
 	check(r.returncode == 0,
 	      f"the advice does not build it: {r.stdout}{r.stderr}")
 
+	# A number the header defines there: entr's INOTIFY_MAX_USER_WATCHES.
+	t.write("fmake.toml", "")
+	t.write("src/headers/lib_part.h", "int api(void);\n#ifdef LIB_SOURCE\n"
+	        "#define LIB_MOST 1\n#endif\nint inner(int x);\n")
+	t.write("src/api.c", '#include "lib.h"\n'
+	        "int api(void) { return inner(LIB_MOST); }\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("LIB_MOST is declared in src/headers/lib_part.h:3 only with "
+	      "LIB_SOURCE defined" in out, f"nor for a number: {out}")
+
 
 @case
 def a_helper_of_tests_not_built_is_not_unreached(t):

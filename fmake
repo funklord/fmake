@@ -13299,7 +13299,8 @@ def _guarded_declaration(msg, hit, root, cfg, headers=()):
 
     Or the tree's own header declares it so, and the header returned is
     None: libtomcrypt keeps its internal functions under `#ifdef
-    LTC_SOURCE', which its makefiles pass. `headers' are the tree's, for a
+    LTC_SOURCE', which its makefiles pass, and entr's compat.h a number
+    under `_LINUX_PORT'. `headers' are the tree's, for a
     quoted include that an -I answers.
     """
 	m = RE_UNDECLARED_CALL.search(msg)
@@ -13308,8 +13309,9 @@ def _guarded_declaration(msg, hit, root, cfg, headers=()):
 	name = next(g for g in m.groups() if g)
 	queue = [u.rel for u, _e in hit[:5]]
 	seen, header_text = set(), {}
-	own = re.compile(r"[ \t]*(?:#[ \t]*define[ \t]+|(?!return\b|#)[^\W\d]\w*"
-	                 r"[\w \t*]*[ \t*])" + re.escape(name) + r"[ \t]*\(")
+	own = re.compile(r"[ \t]*(?:#[ \t]*define[ \t]+" + re.escape(name) + r"\b"
+	                 r"|(?!return\b|#)[^\W\d]\w*[\w \t*]*[ \t*]"
+	                 + re.escape(name) + r"[ \t]*\()")
 	while queue and len(seen) < 60:
 		rel = queue.pop(0)
 		if rel in seen:
