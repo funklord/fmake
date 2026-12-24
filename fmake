@@ -4922,6 +4922,14 @@ def grammar_rules(root, conf, cfg, scans, srcs, hdrs, declared):
 	return rules
 
 
+def _lrelease():
+	"""Qt's lrelease on this machine, or None."""
+	return next((p for p in (shutil.which("lrelease6"),
+	                         "/usr/lib/qt6/bin/lrelease",
+	                         shutil.which("lrelease"))
+	             if p and os.access(p, os.X_OK)), None)
+
+
 def translation_rules(root, conf, declared):
 	"""lrelease rules for the translations a .qrc embeds and nobody built.
 
@@ -4955,10 +4963,7 @@ def translation_rules(root, conf, declared):
 		                   capture_output=True, text=True, errors="replace")
 		tracked = set(r.stdout.split()) if r.returncode == 0 else set()
 	want = [(q, t) for q, t in want if q not in tracked]
-	lrelease = next((p for p in (shutil.which("lrelease6"),
-	                             "/usr/lib/qt6/bin/lrelease",
-	                             shutil.which("lrelease"))
-	                 if p and os.access(p, os.X_OK)), None)
+	lrelease = _lrelease()
 	if want and not lrelease:
 		warn(f"{want[0][0]} is embedded in a .qrc and made from "
 		     f"{want[0][1]} by Qt's lrelease, which is not installed "
@@ -4969,6 +4974,148 @@ def translation_rules(root, conf, declared):
 	            "command": f"{shlex.quote(lrelease)} -silent $in -qm $out",
 	            "description": f"{q} from {t}", "inferred": True}
 	        for q, t in dict.fromkeys(want)}
+
+
+TRANSLATION_DIR = os.path.join(STATE_DIR, "translation")
+RE_RESOURCE_TEXT = re.compile(r'"(?:qrc)?:/?([\w.%-]+(?:/[\w.%-]*)*)"')
+RE_PLAIN_TEXT = re.compile(r'"([A-Za-z][\w.-]+?)[_.-]?"')
+RE_LOAD_CALL = re.compile(r"\bload\s*\([^;{]*")
+RE_TRANSLATION_PLACE = re.compile(
+    r"i18n|l10n|lang|locale|locali[sz]ation|translation|\b(?:ts|qm)\b", re.I)
+RE_LOCALE_NAME = re.compile(r"[a-z]{2,3}(?:[_-][A-Za-z]{2,4})?")
+
+
+def _resource_translations(text, served, catalogues):
+	"""{resource directory: {.ts}} that this source loads translations from
+	and no .qrc of the tree declares.
+
+    The name's fixed part says which: `":/i18n/app_%1.qm"'. Where the
+    literal is the directory alone, as in Qt's load(locale, "app", "_",
+    ":/i18n"), the other literals of the file do, or the files' being named
+    for languages, or their all standing in one directory.
+    """
+	out = {}
+	calls = " ".join(RE_LOAD_CALL.findall(text))
+	for m in RE_RESOURCE_TEXT.finditer(text):
+		whole = "/" + m.group(1)
+		head = whole.split("%", 1)[0]
+		if any(p.startswith(head) for p in served):
+			continue
+		at, stem = head.rsplit("/", 1)
+		stem = stem[:-3] if stem.endswith(".qm") else stem
+		if at and stem:
+			mine = {t for t, base in catalogues.items()
+			        if base.startswith(stem)}
+			if mine:
+				out.setdefault(at, set()).update(mine)
+				continue
+		at = head.rstrip("/")
+		if (not at or head != whole and stem or "." in at
+		        or not (m.group(0) in calls
+		                or RE_TRANSLATION_PLACE.search(at))):
+			continue
+		names = RE_PLAIN_TEXT.findall(text)
+		mine = {t for t, base in catalogues.items()
+		        if any(re.match(re.escape(n) + r"(?:[_.-]|$)", base)
+		               for n in names)}
+		mine = mine or {t for t, base in catalogues.items()
+		                if RE_LOCALE_NAME.fullmatch(base)}
+		if not mine and len({os.path.dirname(t) for t in catalogues}) == 1:
+			mine = set(catalogues)
+		if mine:
+			out.setdefault(at, set()).update(mine)
+	return out
+
+
+def embedded_translations(root, conf, scans, skip):
+	"""(rules, rcc jobs) for translations that a program loads from a
+	resource only its build makes.
+
+    qmake's `CONFIG += embed_translations' and CMake's qt_add_translations
+    compile each .ts and embed it under :/i18n, or the prefix the build file
+    gives, with no .qrc in the tree. Built without, the program runs and is
+    never translated, and nothing says so. What it loads is in the source,
+    prefix included (section 738).
+    """
+	catalogues = {}
+	for rel in find_ext(root, ".ts"):
+		if skip(rel) or not re.fullmatch(r"[\w./@+-]+", rel):
+			continue
+		try:
+			with open(os.path.join(root, rel), "rb") as fh:
+				# TypeScript has the same suffix.
+				if re.search(rb"<TS\b", fh.read(4096)):
+					catalogues[rel] = os.path.basename(rel)[:-3]
+		except OSError:
+			continue
+	if not catalogues:
+		return {}, []
+	theirs = [q for q in find_ext(root, ".qrc") if not skip(q)]
+	served = set().union(*(qrc_declares(os.path.join(root, q))
+	                       for q in theirs))
+	places, users = {}, {}
+	for rel in sorted(scans):
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		code = strip_comments(text)[0] if "ranslator" in text else ""
+		if "ranslator" not in code:
+			continue
+		found = _resource_translations(code, served, catalogues)
+		for at, mine in found.items():
+			places.setdefault(at, set()).update(mine)
+			users.setdefault(rel, f'":{at}" in a translator')
+	used = sorted(set().union(*places.values())) if places else []
+	if not used:
+		return {}, []
+	if len({catalogues[t] for t in used}) < len(used):
+		# As in qmake, which writes them all to one directory.
+		vinfo("the translations this tree loads from a resource share "
+		      "file names, so they are not embedded")
+		return {}, []
+	# A source may ask for the resource by the name its build gives it.
+	stems = {os.path.splitext(os.path.basename(q))[0] for q in theirs}
+	name = "fmake_translations"
+	for rel, scan in sorted(scans.items()):
+		for asked in scan.get("qrc_init") or ():
+			if (asked not in stems
+			        and re.search(r"(?:qm_files|translations)$", asked)):
+				name = asked
+				users.setdefault(rel, f"Q_INIT_RESOURCE({asked})")
+	if any(os.path.basename(rel) == f"qrc_{name}.cpp" for rel in scans):
+		return {}, []
+	lrelease = _lrelease()
+	if not lrelease:
+		warn(f"{next(iter(users))} loads translations made from {used[0]} "
+		     f"by Qt's lrelease, which is not installed (Debian's "
+		     f"qt6-l10n-tools), so the program is built without them")
+		return {}, []
+	made = {t: os.path.join(TRANSLATION_DIR, catalogues[t] + ".qm")
+	        for t in used}
+	rules = {f"translation {made[t]}": {
+	             "inputs": [t], "outputs": [made[t]],
+	             "command": f"{shlex.quote(lrelease)} -silent $in -qm $out",
+	             "description": f"{catalogues[t]}.qm from {t}",
+	             "inferred": True}
+	         for t in used}
+	lines = ["<RCC>"]
+	for at, mine in sorted(places.items()):
+		lines += [f'<qresource prefix="{at}">',
+		          *(f"<file>{catalogues[t]}.qm</file>" for t in sorted(mine)),
+		          "</qresource>"]
+	qrc = os.path.join(TRANSLATION_DIR, name + ".qrc")
+	rules[f"translation {qrc}"] = {
+	    "inputs": [made[t] for t in used], "outputs": [qrc],
+	    "command": "printf '%s\\n' " + " ".join(
+	        shlex.quote(line) for line in [*lines, "</RCC>"]) + " > $out",
+	    "description": f"{name}.qrc for {len(used)} translation"
+	                   f"{'s' if len(used) > 1 else ''}",
+	    "inferred": True}
+	return rules, [{"src": qrc, "name": name, "users": users,
+	                "deps": [made[t] for t in used],
+	                "out": os.path.join(QRC_DIR, f"qrc_{name}.cpp")}]
 
 
 LOCALE_DIR = os.path.join(STATE_DIR, "locale")
@@ -21368,6 +21515,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	                 + [h for h in hdrs if h in scans]},
 	    hdrs, _declared, pkg)
 	conf.inferred_rules.update(translation_rules(root, conf, _declared))
+	_theirs = tuple(s + os.sep for s in declared_submodules(root))
+	_embedded, embedded_jobs = embedded_translations(
+	    root, conf, {r: scans[r] for r in _compiled
+	                 + [h for h in hdrs if h in scans and not _left_out(h)]},
+	    lambda rel: rel.startswith(_theirs) or _left_out(rel))
+	conf.inferred_rules.update(_embedded)
 	conf.inferred_rules.update(dbus_rules(
 	    root, conf, cfg, {r: scans[r] for r in _compiled
 	                      + [h for h in hdrs if h in scans]},
@@ -21815,7 +21968,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	qrc_jobs, qrc_outs = [], []
 	rcc_exe = None
 	qrc_jobs = rcc_plan(srcs + gen_hdrs, scans, root,
-	                    skip=_not_compiled_here)
+	                    skip=_not_compiled_here) + embedded_jobs
 	# A .qrc that nothing names is dropped, and unlike every other omission
 	# here that one is invisible twice over: the link succeeds, and the
 	# program only finds out when it asks for the file. An unreferenced
@@ -27839,6 +27992,7 @@ def _sub_stamp(path):
 EJECT_GENDIRS = ((MOC_DIR, "moc"), (UI_DIR, "ui"), (QRC_DIR, "qrc"),
                  (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"),
                  (DBUS_DIR, "dbus"), (LOCALE_DIR, "locale"),
+                 (TRANSLATION_DIR, "translation"),
                  (PROTOBUF_DIR, "protobuf"), (GLIB_DIR, "glib"),
                  (DEFAULT_DIR, "default"), (GRAMMAR_DIR, "grammar"))
 
@@ -27848,9 +28002,11 @@ def _ejected_rule(rule):
 
     The outputs move from fmake's state directory to the build's, and a
     rule fmake made itself names that directory in its command too: protoc
-    is told the root to write below, not the files (section 707).
+    is told the root to write below, not the files (section 707). What one
+    rule writes and another reads moves in both.
     """
-	out = dict(rule, outputs=[_eject_src(o) for o in rule["outputs"]])
+	out = dict(rule, outputs=[_eject_src(o) for o in rule["outputs"]],
+	           inputs=[_eject_src(i) for i in rule["inputs"]])
 	if rule.get("inferred"):
 		for state, sub in EJECT_GENDIRS:
 			out["command"] = out["command"].replace(
@@ -29333,7 +29489,7 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 		a("")
 		for j in rcc_jobs:
 			a(f"{_eject_src(j['out'])}: "
-			  f"{' '.join([j['src'], *j.get('deps', ())])}")
+			  + " ".join(map(_eject_src, [j["src"], *j.get("deps", ())])))
 			a(mkdir("$(@D)"))
 			a(f"\t$({P}RCC) --name {j['name']} $< -o $@")
 			a("")
@@ -30510,8 +30666,9 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 		for j in rcc_jobs:
 			deps = j.get("deps") or ()
 			a(f"build {_ninja(_eject_src(j['out']))}: rcc "
-			  f"{_ninja(j['src'])}"
-			  + (" | " + " ".join(_ninja(d) for d in deps) if deps else ""))
+			  f"{_ninja(_eject_src(j['src']))}"
+			  + (" | " + " ".join(_ninja(_eject_src(d)) for d in deps)
+			     if deps else ""))
 			a(f"  resname = {j['name']}")
 		a("")
 
@@ -32535,6 +32692,16 @@ def deb_build_depends(resolutions, pkg, cfg, tools=()):
 			return ""
 		return r.stdout.split(":", 1)[0].strip() if r.returncode == 0 else ""
 
+	def essential(owner):
+		# Always there, and policy has nobody name one: coreutils, for the
+		# cp of a config.def.h and the printf of a .qrc.
+		try:
+			r = subprocess.run(["dpkg-query", "-W", "-f=${Essential}", owner],
+			                   capture_output=True, text=True, timeout=60)
+		except (OSError, subprocess.TimeoutExpired):
+			return False
+		return r.stdout.strip() == "yes"
+
 	for module, path in package_witnesses(resolutions, pkg, cfg):
 		owner = owner_of(path) if path else ""
 		if owner:
@@ -32546,9 +32713,9 @@ def deb_build_depends(resolutions, pkg, cfg, tools=()):
 			continue
 		exe = shutil.which(tool) or tool
 		owner = owner_of(os.path.realpath(exe)) if os.path.exists(exe) else ""
-		if owner:
+		if owner and not essential(owner):
 			found.add(owner)
-		else:
+		elif not owner:
 			missing.append(os.path.basename(tool))
 	return sorted(found), missing
 

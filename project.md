@@ -787,6 +787,7 @@ that had been green about nothing for five commits ·
 [735. A desktop entry that is still a template](#735-a-desktop-entry-that-is-still-a-template)
 [736. A form that another build had read](#736-a-form-that-another-build-had-read)
 [737. Another directory's version.h](#737-another-directorys-versionh)
+[738. Translations only the build embeds](#738-translations-only-the-build-embeds)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -53128,9 +53129,37 @@ and stalonetray build at the second try.
 passes, and the link was told to name a library. The file, the macro and the
 line that passes it are said.
 
-Noted, not done: qtpass asks for `Q_INIT_RESOURCE(qmake_qmake_qm_files)`, the
-resource that qmake makes of the translations with `embed_translations`.
-
 Cases `a_directory_searched_for_quotes_only_keeps_its_place` and
 `a_function_under_a_macro_is_not_a_librarys`, and more in those of sections 693,
 702 and 723.
+
+## 738. Translations only the build embeds
+
+Section 703 is of translations that a `.qrc` names. qmake's `CONFIG +=
+embed_translations` and CMake's `qt_add_translations` need none: they compile
+each `.ts` and embed it under `:/i18n`, or the prefix that the build file gives.
+Built without, a program ran and was never translated, and nothing said so.
+qtpass did not link, as it asks for the resource by qmake's name for it.
+
+**The source says where it looks**, so that is read and not the build file, by
+section 734's rule. A file that uses a translator and names a place in the
+resources that no `.qrc` declares, `":/i18n/app_%1.qm"` or `":/i18n"` alone, gets
+the `.ts` files of that name there (`embedded_translations`). Where the literal is
+the directory alone, the file's other literals name them, or the files are named
+for languages, or all stand in one directory. Only a program that links such a
+source is given the resource. It has the name that a `Q_INIT_RESOURCE` in the
+tree asks for, where no `.qrc` has it.
+
+It is made as two of section 695's rules, lrelease and a small `.qrc`, in
+`.fmake/translation/`, and one job for rcc, so the ejected builds have them too.
+A `.ts` is a translation where it has a `<TS` element, since TypeScript has the
+same suffix. Two of one name are not embedded, as qmake writes them all to one
+directory.
+
+Two faults in what was there. A rule that reads what another rule wrote kept
+fmake's own directory for its input in an ejected build. And the Debian package
+named coreutils as a build dependency, for a `printf` here and since section 719
+for the `cp` of a `config.def.h`; an essential package is left out.
+
+Cases `a_translation_only_its_build_embeds_is_embedded` and more in
+`config_def_h_is_config_h_until_there_is_one`.

@@ -4604,6 +4604,95 @@ int main(int argc, char **argv) {
 
 
 @case
+def a_translation_only_its_build_embeds_is_embedded(t):
+	"""Section 738. qmake's embed_translations and CMake's
+	qt_add_translations put the .qm files in the program with no .qrc in
+	the tree. Built without, the program ran and was never translated, and
+	nothing said so. The source says where it looks for them.
+
+	Two programs, one for each way to say it, read a translation back. The
+	third loads none and gets no resource. The controls: a directory that a
+	.qrc of the tree declares, a TypeScript file, and a resource that is no
+	translation's."""
+	_need_qt()
+	if not any(p and os.access(p, os.X_OK) for p in (
+	        shutil.which("lrelease6"), "/usr/lib/qt6/bin/lrelease",
+	        shutil.which("lrelease"))):
+		raise Skip("lrelease not installed")
+	ts = ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n'
+	      '<TS version="2.1" language="%s">\n<context>\n<name>main</name>\n'
+	      "<message>\n<source>Hello</source>\n<translation>%s</translation>\n"
+	      "</message>\n</context>\n</TS>\n")
+	t.write("lang/app_de.ts", ts % ("de", "Hallo"))
+	t.write("lang/app_sv.ts", ts % ("sv", "Hej"))
+	t.write("web/index.ts", "export const x = 1;\n")
+	program = """
+#include <QCoreApplication>
+#include <QLocale>
+#include <QTranslator>
+int main(int argc, char **argv) {
+    %s
+    QCoreApplication app(argc, argv);
+    QTranslator tr;
+    if (!tr.load(%s)) return 2;
+    return tr.translate("main", "Hello") == "%s" ? 0 : 1;
+}
+"""
+	t.write("one.cpp", program % (
+	    "Q_INIT_RESOURCE(qmake_qmake_qm_files);",
+	    'QString(":place/app_%1.qm").arg("de")', "Hallo"))
+	t.write("two.cpp", program % (
+	    "", 'QLocale("sv_SE"), "app", "_", ":/i18n"', "Hej"))
+	t.write("three.cpp", "#include <QString>\n// QTranslator\n"
+	        'int main() { return QString(":/i18n/app_").size() == 0; }\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"build failed: {out}")
+	for name in ("one", "two"):
+		got = t.run(name)
+		check(got.returncode == 0, f"{name} is not translated (exit "
+		      f"{got.returncode}): {out}")
+	said = t.fmake("--explain", "three").stdout
+	check("not opened by this program" in said,
+	      f"a program that loads none was given them: {said}")
+	r = t.fmake()
+	check("up to date" in r.stdout and "RCC" not in r.stdout,
+	      f"and a second build does work: {r.stdout}")
+
+	# The ejected builds make them without fmake's own directory.
+	for kind, file, run in (("make", "Makefile", ["make"]),
+	                        ("ninja", "build.ninja", ["ninja"])):
+		if not shutil.which(run[0]):
+			continue
+		ej = t.fmake("--eject", kind)
+		check(ej.returncode == 0 and ".fmake" not in ej.stdout,
+		      f"{kind}: {ej.stderr}{ej.stdout[-1500:]}")
+		t.write(file, ej.stdout)
+		shutil.rmtree(os.path.join(t.dir, ".fmake"))
+		for name in ("one", "two", "three"):
+			os.unlink(os.path.join(t.dir, name))
+		got = subprocess.run(run, cwd=t.dir, capture_output=True, text=True)
+		check(got.returncode == 0, f"{kind}: {got.stdout}{got.stderr}")
+		for name in ("one", "two"):
+			got = t.run(name)
+			check(got.returncode == 0,
+			      f"{name} by {kind} is not translated ({got.returncode})")
+		os.unlink(os.path.join(t.dir, file))
+
+	t.write("own.qrc", '<RCC>\n<qresource prefix="/i18n">\n'
+	        '<file alias="app_sv.qm">web/index.ts</file>\n</qresource>\n'
+	        '<qresource prefix="/place">\n'
+	        '<file alias="app_de.qm">web/index.ts</file>\n</qresource>\n'
+	        "</RCC>\n")
+	t.write("one.cpp", program % (
+	    'QString(":/icons/app.png").size();',
+	    'QString(":place/app_%1.qm").arg("de")', "Hallo"))
+	r = t.fmake("-n")
+	check(r.returncode == 0 and "-qm" not in r.stdout,
+	      f"embedded beside the tree's own: {r.stdout}{r.stderr}")
+
+
+@case
 def data_a_header_defines_in_every_file_names_fcommon(t):
 	"""Section 702. ninvaders' header says `int level;' and more, with no
 	extern, so every file including it defines them. Compilers merged
@@ -50432,6 +50521,20 @@ def config_def_h_is_config_h_until_there_is_one(t):
 	      f"the default is not used: {r.stdout}{r.stderr}")
 	check(not os.path.exists(os.path.join(t.dir, "config.h")),
 	      "config.h was written into the tree")
+	# cp is coreutils', which is essential: no package names it.
+	licence = "/usr/share/common-licenses/GPL-3"
+	if shutil.which("dpkg-query") and os.path.exists(licence):
+		shutil.copy(licence, os.path.join(t.dir, "LICENSE"))
+		t.write("VERSION", "0.1\n")
+		t.write("fmake.toml", '[project]\nname = "prog"\n[package]\n'
+		        'maintainer = "T <t@example.invalid>"'
+		        '\ndescription = """Tests.\n\nNothing more."""\n')
+		r = t.fmake("--eject", "deb")
+		check(r.returncode == 0, f"--eject deb: {r.stdout}{r.stderr}")
+		with open(os.path.join(t.dir, "debian", "control")) as fh:
+			control = fh.read()
+		check("Build-Depends" in control and "coreutils" not in control,
+		      f"an essential package is a build dependency: {control}")
 	t.write("config.h", "static const int borderpx = 4;\n")
 	r = t.fmake()
 	check(r.returncode == 0 and t.run("prog").returncode == 4,
