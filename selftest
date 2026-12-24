@@ -51968,6 +51968,14 @@ def main(argv):
 	global KEEP, JOBS
 	pats = [a for a in argv if not a.startswith("-")]
 	KEEP = "-k" in argv
+	# An option it does not have ran every case, `--help' too.
+	unknown = [a for a in argv if a.startswith("-")
+	           and not re.fullmatch(r"-k|-j\d*", a)]
+	if unknown:
+		print(f"selftest: no option {' '.join(unknown)}\n"
+		      f"usage: ./selftest [-jN] [-k] [PART-OF-A-CASE-NAME ...]\n"
+		      f"       -k keeps the scratch trees")
+		return 2
 	for a in argv:
 		if a.startswith("-j"):
 			JOBS = max(1, int(a[2:] or 1))
