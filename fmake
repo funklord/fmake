@@ -33608,8 +33608,12 @@ def do_release(targets, closures, root, outdir, conf, cfg, args):
 	                                                                ".git")):
 		die("a release is cut from git -- `git archive' at HEAD is the "
 		    "source tarball -- and this tree is not a repository.")
+	# A submodule's `ignore' in .gitmodules is overruled: the binaries are
+	# built from its checkout and the source tarball from the commit the
+	# tree names, and the two may differ (section 728).
 	dirty = subprocess.run(["git", "-C", root, "status", "--porcelain",
-	                        "--untracked-files=no"],
+	                        "--untracked-files=no",
+	                        "--ignore-submodules=none"],
 	                       capture_output=True, text=True).stdout.strip()
 	if dirty:
 		die("the tree has uncommitted changes, and the source tarball is "
@@ -34381,28 +34385,50 @@ def moved_on_purpose(root, path):
     Both are `at a different commit' to git. A stale checkout is at a commit
     that this tree recorded once, before a pull or a checkout moved the
     gitlink from under it. One that no commit here has recorded is somebody's
-    at work, taking up a new version. It is put back all the same, as the
-    copyright holder's rule has it, and the reader is told how to keep it:
-    hydra's qtkit was put back twice under a build whose sources were for
-    the new one, with no word of which that was (section 728). The reflog
-    is asked as well, since an amended commit recorded it too.
+    at work, taking up a new version: hydra's qtkit was put back twice under
+    a build whose sources were for the new one (section 728). The reflog is
+    asked as well, since an amended commit recorded it too. Where git cannot
+    say, it is taken for somebody's: only a commit seen in the history is
+    known to be stale.
     """
 	where, spec = submodule_owner(root, path)
 	try:
 		head = subprocess.run(
 		    ["git", "-C", os.path.join(root, path), "rev-parse", "HEAD"],
 		    capture_output=True, text=True, errors="replace", timeout=30)
-		if head.returncode != 0:
-			return None
-		at = head.stdout.strip()
+	except (OSError, subprocess.SubprocessError):
+		return None
+	if head.returncode != 0:
+		return None
+	at = head.stdout.strip()
+	try:
 		log = subprocess.run(
 		    ["git", "-C", where, "log", "--all", "--reflog", "-1",
 		     "--diff-merges=first-parent", "--format=%h",
 		     f"--find-object={at}", "--", spec],
 		    capture_output=True, text=True, errors="replace", timeout=120)
 	except (OSError, subprocess.SubprocessError):
-		return None
-	return at if log.returncode == 0 and not log.stdout.strip() else None
+		return at
+	return None if log.returncode == 0 and log.stdout.strip() else at
+
+
+def say_left(root, path, at):
+	"""Say that a submodule is built at a version this tree does not name,
+	and the command for each way out of that."""
+	where, spec = submodule_owner(root, path)
+	try:
+		pin = subprocess.run(["git", "-C", where, "rev-parse", "--verify",
+		                      "-q", f":{spec}"],
+		                     capture_output=True, text=True,
+		                     errors="replace", timeout=30).stdout.strip()
+	except (OSError, subprocess.SubprocessError):
+		pin = ""
+	git = f"git -C {shlex.quote(where)}"
+	warn(f"{path} is at {at[:10]}, which no commit here has recorded, so it "
+	     f"is left there and built; this tree names "
+	     f"{pin[:10] or 'another commit'}\n"
+	     f"    to record it: {git} add {shlex.quote(spec)}\n"
+	     f"    to go back: {git} submodule update -- {shlex.quote(spec)}")
 
 
 def fetch_submodules(root, dry_run=False, excluded=None):
@@ -34412,7 +34438,9 @@ def fetch_submodules(root, dry_run=False, excluded=None):
     `build-and-commit.md`: where a project vendors a sibling as a
     submodule, its build clones it when absent and updates it to the commit
     the gitlink names, so a person who has just cloned types the build
-    command and gets a build rather than a silently smaller one.
+    command and gets a build rather than a silently smaller one. One that
+    somebody moved to a version of their own is left there, and that is
+    said (holder, 2026-12-24, section 728).
 
     **The ordering is the whole difficulty.** fmake discovers a build by
     walking the tree, and a submodule is a hole in it: before the fetch the
@@ -34442,10 +34470,23 @@ def fetch_submodules(root, dry_run=False, excluded=None):
 	# duplicates, rather than `--recursive' on the parent, which would
 	# clone them along with it. `excluded' is the reader's own
 	# `[project] exclude', which decides whether a top copy counts.
+	left = set()
+
 	def _wanted():
 		dups = duplicate_checkouts(root, excluded)
-		return [(p, why) for p, why in submodules_to_fetch(root)
-		        if not any(p == d or p.startswith(d + "/") for d in dups)]
+		out = []
+		for p, why in submodules_to_fetch(root):
+			if p in left or any(p == d or p.startswith(d + "/")
+			                    for d in dups):
+				continue
+			moved = (moved_on_purpose(root, p)
+			         if why == "at a different commit" else None)
+			if moved:
+				left.add(p)
+				say_left(root, p, moved)
+				continue
+			out.append((p, why))
+		return out
 
 	want = _wanted()
 	if not want:
@@ -34480,16 +34521,6 @@ def fetch_submodules(root, dry_run=False, excluded=None):
 			where, spec = submodule_owner(root, path)
 			cmd = ["git", "-C", where, "submodule", "update", "--init",
 			       "--", spec]
-			moved = (moved_on_purpose(root, path)
-			         if why == "at a different commit" else None)
-			if moved:
-				_at = shlex.quote(os.path.join(where, spec))
-				warn(f"{path} {'would be' if dry_run else 'is'} put back "
-				     f"from {moved[:10]}, which no commit here has "
-				     f"recorded, to the commit this tree names\n"
-				     f"    to build with {moved[:10]}, record it: git -C "
-				     f"{_at} checkout {moved[:10]} && git -C "
-				     f"{shlex.quote(where)} add {shlex.quote(spec)}")
 			if dry_run:
 				print(" ".join(shlex.quote(c) for c in cmd))
 				continue

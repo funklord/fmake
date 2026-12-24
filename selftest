@@ -43157,42 +43157,83 @@ def a_vendored_submodule_is_fetched_by_the_build(t):
 		check("SUB" not in again.stdout,
 		      f"a settled tree still reports a fetch: {again.stdout}")
 
-		# The pin is not moved. Drift the checkout to a commit of its own
-		# and the build must put it back to what the gitlink names.
+		# Somebody's own version is left where it is and built, and the
+		# pin is not moved either (section 728).
 		sub = os.path.join(fresh, "vendor")
+		pin = git(fresh, "rev-parse", ":vendor").stdout.strip()
 		git(sub, "checkout", "-q", "--detach", "HEAD")
-		with open(os.path.join(sub, "extra.c"), "w") as fh:
-			fh.write("int extra(void){ return 7; }\n")
-		git(sub, "add", "-A")
+		with open(os.path.join(sub, "lib.c"), "w") as fh:
+			fh.write("int lib_answer(void){ return 43; }\n")
 		git(sub, "-c", "user.email=t@e", "-c", "user.name=t",
-		    "commit", "-qm", "drift")
-		moved = subprocess.run([FMAKE, "-C", fresh], capture_output=True,
-		                       text=True, env=dict(os.environ, **env))
-		check(moved.returncode == 0,
-		      f"the build failed after the submodule drifted: "
-		      f"{moved.stdout}{moved.stderr}")
-		check(not os.path.exists(os.path.join(sub, "extra.c")),
-		      "the submodule was left at its own commit, so the build "
-		      "either moved the pin or ignored the drift")
-		# Section 728: it was somebody's own, so the way back is said.
-		said = moved.stdout + moved.stderr
-		check("which no commit here has recorded" in said,
-		      f"a version was put away without a word: {said}")
-		ours = re.search(r"record it: (git .*)", said).group(1)
-		subprocess.run(ours, shell=True, capture_output=True)
-		kept = subprocess.run([FMAKE, "-C", fresh], capture_output=True,
-		                      text=True, env=dict(os.environ, **env))
-		check(os.path.exists(os.path.join(sub, "extra.c"))
-		      and "SUB" not in kept.stdout,
-		      f"what it said to do does not keep it: {ours}: {kept.stdout}")
+		    "commit", "-qam", "a new version")
+		ours = git(sub, "rev-parse", "HEAD").stdout.strip()
 
-		# A stale one is put back with no such advice.
+		def build(*more):
+			r = subprocess.run([FMAKE, "-C", fresh, *more],
+			                   capture_output=True, text=True,
+			                   env=dict(os.environ, **env))
+			return r.returncode, r.stdout + r.stderr
+
+		def answer():
+			return subprocess.run([os.path.join(fresh, "fresh")],
+			                      capture_output=True,
+			                      text=True).stdout.strip()
+
+		code, dry = build("-n")
+		check(code == 0 and "submodule update --init" not in dry,
+		      f"a dry run would put a version back: {dry}")
+		code, said = build()
+		check(code == 0 and answer() == "43",
+		      f"the moved version was not built: {said}")
+		check(git(sub, "rev-parse", "HEAD").stdout.strip() == ours,
+		      f"the submodule was put back: {said}")
+		check(git(fresh, "rev-parse", ":vendor").stdout.strip() == pin,
+		      "the build moved the pin")
+		check(said.count("which no commit here has recorded") == 1
+		      and ours[:10] in said and pin[:10] in said,
+		      f"left without saying so, once, with both commits: {said}")
+
+		# A release would pack one version and build the other, also
+		# where .gitmodules has git say nothing of it.
+		with open(os.path.join(fresh, "VERSION"), "w") as fh:
+			fh.write("1.00\n")
+		git(fresh, "add", "VERSION")
+		git(fresh, "config", "-f", ".gitmodules",
+		    "submodule.vendor.ignore", "all")
+		git(fresh, "add", ".gitmodules")
+		git(fresh, "-c", "user.email=t@e", "-c", "user.name=t",
+		    "commit", "-qm", "version")
+		check(git(fresh, "rev-parse", "HEAD:vendor").stdout.strip() == pin,
+		      "the fixture recorded the version, so this proves nothing")
+		code, rel = build("--release")
+		check(code != 0 and "uncommitted changes" in rel
+		      and not os.path.exists(os.path.join(fresh, "release")),
+		      f"released with a submodule nobody recorded: {rel}")
+		git(fresh, "config", "-f", ".gitmodules", "--unset",
+		    "submodule.vendor.ignore")
+		git(fresh, "add", ".gitmodules")
+
+		# Each command it names does what it says.
+		back = re.search(r"to go back: (git .*)", said).group(1)
+		subprocess.run(back, shell=True, capture_output=True)
+		check(git(sub, "rev-parse", "HEAD").stdout.strip() == pin,
+		      f"what it said goes back does not: {back}")
+		git(sub, "checkout", "-q", ours)
+		keep = re.search(r"to record it: (git .*)", said).group(1)
+		subprocess.run(keep, shell=True, capture_output=True)
+		code, kept = build()
+		check(git(fresh, "rev-parse", ":vendor").stdout.strip() == ours
+		      and code == 0 and "vendor is at" not in kept
+		      and "SUB" not in kept,
+		      f"what it said records it does not: {keep}: {kept}")
+
+		# A stale one is updated, with no such words.
 		git(fresh, "-c", "user.email=t@e", "-c", "user.name=t",
 		    "commit", "-qm", "take up the new one")
 		git(sub, "checkout", "-q", "HEAD~1")
 		stale = subprocess.run([FMAKE, "-C", fresh], capture_output=True,
 		                       text=True, env=dict(os.environ, **env))
-		check(os.path.exists(os.path.join(sub, "extra.c"))
+		check(git(sub, "rev-parse", "HEAD").stdout.strip() == ours
 		      and "SUB" in stale.stdout
 		      and "has recorded" not in stale.stdout + stale.stderr,
 		      f"a stale checkout: {stale.stdout}{stale.stderr}")

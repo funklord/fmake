@@ -252,7 +252,11 @@ reviews. It says what it is fetching, since a clone is not a compile, and
 it stops rather than building less: an unpacked archive carries
 `.gitmodules` and none of the contents, and a build that carried on there
 would report the missing pieces as errors in your own sources.
-`--no-submodules` declines all of it. A directory that already has the
+`--no-submodules` declines all of it. **A submodule you moved yourself is
+left where it is**: one at a commit your tree never recorded is a new version
+being taken up, so it is built as it stands, and fmake says so with the
+command that records it and the one that goes back. One at a commit the tree
+recorded before is out of date, and is updated. A directory that already has the
 files, and no checkout of its own, is built as it is.
 
 **A submodule of a submodule is fetched one level at a time**, so a

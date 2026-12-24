@@ -16159,15 +16159,16 @@ directory is a submodule nobody fetched, whoever is able to say so.
 
 **`--init`, never `--remote`.** Advancing a submodule is a change to what
 the project builds against and belongs in a commit somebody reviews. The
-case checks it rather than trusting the flag: it drifts the checkout to a
-commit of its own, builds, and asserts the drifted file is gone.
+case checks it rather than trusting the flag: it moves the checkout to a
+commit of its own, builds, and asserts the gitlink is what it was.
 
 **Every path measured, because a build that writes to somebody's checkout
 should not be believed on description:**
 
     fresh clone, uninitialised    SUB, fetch, compiles vendor/lib.c, runs
     second run                    silent
-    drifted off the gitlink       reset to the gitlink; drift gone
+    stale, recorded here once     reset to the gitlink
+    moved to a commit of its own  left and built, and said (section 728)
     dirty, in sync                untouched; the edit survives
     dirty AND off the gitlink     git refuses; fmake stops; edit survives
     fetch fails                   stops with git's own message
@@ -36087,6 +36088,10 @@ programs. Measured on a two-repository fixture whose submodule provides
     live fmake        resets the drift, prints 42, status flag clears
     ejected make      compiles the drifted file, prints 99, flag stays
 
+**Since section 728 (2026-12-24)** both compile a version somebody moved the
+submodule to, and the live fmake says so. What is left of the difference is a
+stale checkout, which the live fmake updates and an ejected build does not.
+
 No message either way. The ejected build is the one a project commits
 and the one a second person runs, which is the direction that matters.
 
@@ -52877,15 +52882,22 @@ linking.
 
 git calls both a stale checkout and a new version "a different commit". The
 history tells them apart: a stale one is at a commit that this tree recorded
-once, and one that no commit here has recorded is somebody's at work. For the
-second, the message says now which commit was put away, and the command that
-goes back to it and records it.
+once, and one that no commit here has recorded is somebody's at work.
 
-**Open, the holder's**: whether such a checkout should be left where it is and
-built, with that said, rather than put back. The rule of 2026-09-07 is that a
-build updates a submodule to the commit the gitlink names, and the case
-`a_vendored_submodule_is_fetched_by_the_build` holds fmake to it for a commit of
-somebody's own as well. A stale checkout would be updated as before.
+**The second is left where it is and built, and that is said** (holder,
+2026-12-24: "leave the submodule where it is and say so"), with the commit the
+tree names, the command that records the new one and the one that goes back. A
+stale checkout is updated as before, and the pin is never moved. This narrows
+the rule of 2026-09-07, that a build updates a submodule to the commit the
+gitlink names. An ejected build never touched a submodule that was there.
+
+Where git cannot say which it is, the checkout is left too. A shallow clone
+whose history no longer holds the old commit is such a case: a stale submodule
+there is built as it is, with the warning.
+
+`--release` still refuses such a tree, since its source tarball would hold the
+recorded version and its binaries the other. It asks git to disregard an
+`ignore` in `.gitmodules`, which hid the difference.
 
 ## 729. Files for another system, by a set of names
 
