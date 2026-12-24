@@ -51397,6 +51397,47 @@ def another_programs_function_is_not_taken_unasked(t):
 	      f"the program with one of its own: {r.stdout}{r.stderr}")
 
 
+@case
+def the_headers_of_a_file_found_by_a_symbol_are_followed(t):
+	"""Section 726. xxhash's main file finds xxhsum.c by a symbol, xxhsum.c
+	includes xxhash.h, and the functions are written there, for xxhash.c to
+	include. No source appeared to define them, and the header was not
+	followed to xxhash.c, as it is where the main file includes it. The
+	control: a source whose header declares nothing that is asked for is
+	not compiled."""
+	t.write("cli/os.c", "int sum(void);\nint main(void){ return sum(); }\n"
+	        "/** @target prog */\n")
+	t.write("cli/sum.c", '#include "../hash.h"\n#include "../idle.h"\n'
+	        "int sum(void){ return hash(3) - 9; }\n")
+	t.write("hash.h", "int hash(int);\n#ifdef WRITTEN_HERE\n"
+	        "#define API extern\nAPI int hash(int n) { return n * n; }\n#endif\n")
+	t.write("hash.c", '#define WRITTEN_HERE\n#include "hash.h"\n')
+	t.write("idle.h", "int idle(void);\n")
+	t.write("idle.c", '#include "idle.h"\nint idle(void){ return 0; }\n')
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and t.run("prog").returncode == 0,
+	      f"the header was not followed: {out}")
+	check("idle.c not compiled" in out, f"more than was asked for: {out}")
+
+
+@case
+def the_config_header_that_configure_wrote_is_the_one(t):
+	"""Section 726. vifm's configure writes build-aux/config.h, and its
+	src/cfg has a config.h of its own, so <config.h> was one of two. The
+	control: with no config.status it is asked."""
+	t.write("src/main.c", '#include "config.h"\n'
+	        "int main(void){ return MADE; }\n/** @target prog */\n")
+	t.write("build-aux/config.h", "#define MADE 0\n")
+	t.write("src/cfg/config.h", "#define OTHER 0\n")
+	r = t.fmake()
+	check(r.returncode != 0, f"one of two was chosen: {r.stdout}{r.stderr}")
+	t.write("config.status", 'config_headers=" build-aux/config.h:x.in"\n')
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 0,
+	      f"config.status was not asked: {r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

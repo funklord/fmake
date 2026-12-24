@@ -1,3 +1,18 @@
+fmake (1.01-021) unstable; urgency=medium
+
+  * Where two programs of a tree each define a function of the same name, a
+    program could be linked with the other's, without a word. It is refused
+    now, as it already was when that program was built alone.
+  * The refusal offers a stanza in more cases, with the whole link set in
+    it, and names the programs that build without an answer.
+  * Sources are found behind a macro that renames a function, and through
+    the headers of a file that was itself found by a symbol.
+  * A package whose include directory is not used no longer adds its
+    macros, as libbsd's overlay did.
+  * The config.h that configure wrote is taken where a tree has another.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 03:56:32 +0100
+
 fmake (1.01-020) unstable; urgency=medium
 
   * A file named for windows on a screen, as irssi's fe-windows.c and

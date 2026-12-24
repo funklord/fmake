@@ -183,7 +183,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-020"
+VERSION     = "1.01-021"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -8580,6 +8580,7 @@ class Project:
 			    os.path.basename(os.path.splitext(s_)[0]), []).append(s_)
 		self.incdirs = set()
 		self._modexp = None
+		self._configured = None
 		# What `resolve_header' has answered, and what it noted on the way.
 		self._resolved, self._noted = {}, None
 
@@ -8719,6 +8720,14 @@ class Project:
 			_mine = [m for m, w in _where.items()
 			         if w and w[1] == self.target_os]
 			matches = _mine or [m for m, w in _where.items() if not w]
+		# The one that this tree's configure wrote, where it has run:
+		# vifm's build-aux/config.h, beside a src/cfg/config.h.
+		if len(matches) > 1 and "/" not in inc_name:
+			if self._configured is None:
+				self._configured = configure_headers(self.root)
+			_wrote = [m for m in matches if m in self._configured]
+			if len(_wrote) == 1:
+				matches = _wrote
 		# An include that names a path can only be answered by a header
 		# whose own path ends with it: no -I makes `qtty/theme.h' what
 		# "qtkit/theme.h" finds. Basename ambiguity among the rest is no
@@ -11595,6 +11604,18 @@ def _build_file_define(name, root, blame):
 
 RE_BUILD_VARIABLE = re.compile(r"\$[({](\w+)[)}]")
 RE_FIXED_VALUE = re.compile(r'"[^"$@`\\\n]*"|[\w.+-]+')
+
+
+def configure_headers(root):
+	"""The headers that a configured tree's config.status says it writes."""
+	try:
+		with open(os.path.join(root, "config.status"),
+		          errors="replace") as fh:
+			m = re.search(r'^config_headers="([^"$`]*)"', fh.read(), re.M)
+	except OSError:
+		return set()
+	return {os.path.normpath(h.partition(":")[0])
+	        for h in (m.group(1).split() if m else ())}
 
 
 def configured_commands(root):
@@ -24448,6 +24469,31 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		          in widen_candidates(_as | borrowed, rest)
 		          if not any(u is o for o, _n in extra)
 		          and not guess_already_failed(u.rel, _names)]
+		# And what the headers of a file that joined by a symbol lead to,
+		# which the include graph followed from the roots alone. xxhash
+		# writes its functions in xxhash.h, for xxhash.c to include, so no
+		# source appears to define one, and xxhsum.c, which includes the
+		# header, was itself found by a symbol.
+		_led = {}
+		for t, cl in closures.items():
+			for sym in fresh & set(cl.external) if t in reached else ():
+				for rel in cl.external[sym]:
+					if rel not in reached[t]:
+						_led.setdefault(rel, set()).add(sym)
+		_have = {u.rel for u, _n in extra}
+		for rel, _syms in sorted(_led.items()):
+			for h in proj.reachable_headers([rel]):
+				src = proj.sibling_source(h)
+				if src not in mine or src in _have:
+					continue
+				with open(os.path.join(root, h), errors="replace") as fh:
+					_words = set(re.findall(r"\w+", fh.read()))
+				_names = sorted(x for x in _syms
+				                if symbol_tokens(x) & _words)
+				if _names and not guess_already_failed(src, _names):
+					_have.add(src)
+					extra.append((Unit(src, root, objdir, scans[src]),
+					              _names))
 		# Said only where it changed the answer, which is this section's
 		# own rule for the generated-file case below.
 		if theirs_tests:

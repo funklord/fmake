@@ -775,6 +775,7 @@ that had been green about nothing for five commits ·
 [723. One directory, or one file, for each system](#723-one-directory-or-one-file-for-each-system)
 [724. A stanza for two programs that define one name](#724-a-stanza-for-two-programs-that-define-one-name)
 [725. Another program's function, taken unasked](#725-another-programs-function-taken-unasked)
+[726. The headers of a file found by a symbol](#726-the-headers-of-a-file-found-by-a-symbol)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52815,3 +52816,28 @@ The cost is a compile for each such file, and a tree that was built with the
 wrong one of two is now refused, with a stanza where one can be offered.
 
 Case `another_programs_function_is_not_taken_unasked`.
+
+## 726. The headers of a file found by a symbol
+
+xxhash writes its functions in `xxhash.h`, under a macro that `xxhash.c`
+defines before it includes that. Section 15 has it that a definition in a header
+is invisible to the scan, and that this is mostly harmless, as the include
+graph leads from the header to the source of the same name. It did so from the
+roots alone. xxhash's root is `xsum_os_specific.c`, which finds `xxhsum.c` by a
+symbol, and only that includes `xxhash.h`: 160 undefined symbols, "nothing in
+this tree appears to define them", and `xxhash.c` in the list of files not
+compiled.
+
+The headers of a file that joined by a symbol are followed now too, to the
+sources they lead to, where the header has a name that is still asked for.
+xxhash builds bare.
+
+**Which `config.h` configure wrote** is in `config.status`: vifm's is
+`build-aux/config.h`, beside a `src/cfg/config.h`, and a source that included
+the bare name was asked about both.
+
+After sections 723 to 726, 25 programs that earlier sweeps built or nearly
+built were built again bare, and those that stop do so where 1.01-020 did.
+
+Cases `the_headers_of_a_file_found_by_a_symbol_are_followed` and
+`the_config_header_that_configure_wrote_is_the_one`.
