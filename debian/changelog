@@ -1,3 +1,19 @@
+fmake (1.01-026) unstable; urgency=medium
+
+  * A header is taken from the directory that stands first again, where a
+    later one also holds a header named like a system's. A program could
+    be built with another directory's version.h, and nothing said so.
+  * Where a source needs a macro the tree's own build passes, its value is
+    given from configure's result, AC_INIT, a qmake file or a file the
+    Makefile includes, ready for fmake.toml.
+  * A function the tree defines only under a macro is named with its file
+    and that macro, and no longer said to be a library's.
+  * Translations that a Qt program loads from its resources, and that only
+    qmake or CMake would embed, are compiled and embedded. The program was
+    built without them and nothing said so.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 14:20:01 +0100
+
 fmake (1.01-025) unstable; urgency=medium
 
   * A submodule moved to a version that no commit here has recorded is left
