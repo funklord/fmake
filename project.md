@@ -773,6 +773,8 @@ that had been green about nothing for five commits ·
 [721. Libraries, and trees of many programs](#721-libraries-and-trees-of-many-programs)
 [722. A tree its own build has configured](#722-a-tree-its-own-build-has-configured)
 [723. One directory, or one file, for each system](#723-one-directory-or-one-file-for-each-system)
+[724. A stanza for two programs that define one name](#724-a-stanza-for-two-programs-that-define-one-name)
+[725. Another program's function, taken unasked](#725-another-programs-function-taken-unasked)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52737,3 +52739,79 @@ Cases `a_directory_for_each_system_is_one_choice`,
 `of_several_the_one_named_for_this_system_is_linked` and
 `what_configure_passes_for_every_file_is_said`, and more in those of sections
 718 and 722.
+
+## 724. A stanza for two programs that define one name
+
+What still stopped sway, tmux, less and lynx after section 723.
+
+**The header says which, and it is offered.** sway's `sway/config.c` and
+`swaybar/config.c` each define `free_config`, for a program each. fmake refused
+and offered nothing to paste, since by the name `config.h` neither source is
+anybody's. But `swaybar/bar.c` includes `swaybar/config.h`, which declares it.
+Of the headers a file opened, by its depfile, one that declares the name and
+has the path of one provider more than of any other says that one, where
+every file of the program that asks says the same. A caller with a declaration
+of its own, or with both headers, says nothing, and nor does a program whose
+own top directory holds the other provider: a test with a `driver.c` in place
+of the one `src/driver.h` belongs to means its own. C names only.
+
+It was first built to link that one without asking, which section 15 has
+settled against: the include graph suggests and does not decide, as a wrong
+link builds and says nothing, and one paste per tree is what asking costs.
+The evidence here is better than the include graph's was, and the price of a
+wrong answer is the same. So it fills in the stanza.
+
+**A stanza lists the whole link set.** The one for `swaynag` named the files the
+include graph leads to and left out `common/cairo.c`, which no header leads to,
+so pasting it traded a refusal for undefined symbols. It is now the closure
+that the suggested answers give, and none is offered while a file that belongs
+in it does not compile.
+
+**What is not in question is named.** less's `lesstest` and `lt_screen` stop
+its tree, as section 698 has it, and the refusal now ends with the programs
+that build by name.
+
+**A function that a macro renames.** tmux's `compat.h` has `#define getopt(...)
+BSDgetopt(...)`, so no file appeared to define `BSDgetopt`. A macro whose
+name is inside the one it stands for, as with `rpl_` and `z_` prefixes, is
+now followed back to the file that writes it.
+
+**A macro of a package whose directory was refused.** libbsd-overlay keeps a
+`stdio.h`, was asked about for `<stdio.h>`, and had its directory refused, as
+the compiler has that header (hull's `nss.h`). Its `-DLIBBSD_OVERLAY` stayed,
+under which `<bsd/stdlib.h>` wants a header of that directory, and none of
+lynx's files compiled where libbsd-dev was installed. The macros now go with
+the directory, where it has the very header that was asked for.
+
+sway builds its four programs from the stanzas printed, and tmux builds. less
+builds by name. lynx is
+left with the tables its own `makeuctb` writes.
+
+Cases `the_header_a_file_includes_says_which_stanza_to_offer`,
+`a_function_a_macro_renames_is_found` and
+`a_package_whose_directory_is_refused_gives_no_macro`.
+
+## 725. Another program's function, taken unasked
+
+Found while checking the stanzas of section 724: `fmake` built sway's `swaybar`
+with the `render_frame` of `swaynag`, linked without error, and said it was
+built. In every release so far.
+
+Section 3 refuses where two files define a name, and can only see files that
+are compiled. `swaynag/render.c` was, for `swaynag`, whose headers lead to it.
+`swaybar/render.c` was not, as no header leads to it by name alone, and it was
+never looked for: with the other file's function at hand, nothing was
+unresolved, and widening asks only for what is. `fmake swaybar` alone looks for
+the name, compiles both, and refuses. So what a program was linked from
+depended on what else was built in the same run.
+
+A function that a program takes from a file outside its own include graph is
+now looked for as if it were missing. What appears to define it is compiled,
+and the check of section 3 sees both. One definition is shared as before. A
+file that the program's own headers lead to is not questioned. C names only: a
+C++ method's name alone matches too much, and its class is in the symbol.
+
+The cost is a compile for each such file, and a tree that was built with the
+wrong one of two is now refused, with a stanza where one can be offered.
+
+Case `another_programs_function_is_not_taken_unasked`.

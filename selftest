@@ -51269,6 +51269,134 @@ def of_several_the_one_named_for_this_system_is_linked(t):
 	      f"{r.stdout}{r.stderr}")
 
 
+@case
+def the_header_a_file_includes_says_which_stanza_to_offer(t):
+	"""Section 724. sway/config.c and swaybar/config.c in sway each define
+	free_config, for a program each, and by the name of a header neither was
+	anybody's, so the refusal offered nothing to paste. Every file that calls
+	it had opened the header of the one it means. Offered and not decided, as
+	section 15 has it. The controls, which get no stanza: a caller that
+	includes neither, one that includes both, and a program whose own
+	directory has a rival, as a test's stand-in is."""
+	for d, n in (("one", 0), ("two", 7)):
+		t.write(f"include/{d}/config.h", "int done(void);\n")
+		t.write(f"{d}/config.c", f'#include "{d}/config.h"\n'
+		        f"int done(void){{ return {n}; }}\n")
+		t.write(f"{d}/more.c", f'#include "{d}/config.h"\n'
+		        f"int more_{d}(void){{ return done(); }}\n")
+		t.write(f"{d}/main.c", f"int more_{d}(void);\n"
+		        f"int main(void){{ return more_{d}(); }}\n"
+		        f"/** @target p{d} */\n")
+	t.write("whole.c", "int main(void){ return 0; }\n")
+
+	def refused(what):
+		r = t.fmake()
+		out = r.stdout + r.stderr
+		check(r.returncode != 0 and "'done' is defined by more than one file"
+		      in out, f"{what}: not refused: {out}")
+		return out
+	# No header leads to it, and the stanza has to name it all the same.
+	t.write("two/more.c", '#include "two/config.h"\nint far(void);\n'
+	        "int more_two(void){ return done() + far(); }\n")
+	t.write("common/away.c", "int far(void){ return 0; }\n")
+	out = refused("two that define one name")
+	check("The rest build by name: fmake whole\n" in out,
+	      f"what is not in question is not named: {out}")
+	check(t.fmake("whole").returncode == 0, "and it does not build")
+	lines = [x.strip() for x in out.splitlines()]
+	stanza = "\n".join(x for x in lines
+	                   if re.match(r"\[target\.|root = |sources = ", x))
+	check(stanza.count("[target.") == 2, f"two stanzas were due: {out}")
+	t.write("fmake.toml", stanza + "\n")
+	r = t.fmake("-B")
+	check(r.returncode == 0 and t.run("pone").returncode == 0
+	      and t.run("ptwo").returncode == 7,
+	      f"the stanzas do not give each its own: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+
+	for what, head in (("neither", "int done(void);\n"),
+	                   ("both", '#include "one/config.h"\n'
+	                            '#include "two/config.h"\n')):
+		t.write("one/more.c", head + "int more_one(void){ return done(); }\n")
+		out = refused(what)
+		check("[target.pone]" not in out and "[target.ptwo]" in out,
+		      f"a caller that includes {what}: {out}")
+	for f in ("main.c", "more.c"):
+		os.unlink(os.path.join(t.dir, "one", f))
+	t.write("two/main.c", '#include "one/config.h"\n'
+	        "int main(void){ return done(); }\n/** @target other */\n")
+	out = refused("a program beside a stand-in")
+	check("[target.other]" not in out, f"it was offered the other: {out}")
+
+
+@case
+def a_function_a_macro_renames_is_found(t):
+	"""Section 724. tmux's compat.h has `#define getopt(...) BSDgetopt(...)',
+	so the file that writes getopt() defines BSDgetopt, and nothing in the
+	tree appeared to define what the link was missing."""
+	t.write("compat.h", "int BSDtake(int, int);\n"
+	        "#define take(a, b) BSDtake(a, b)\n"
+	        "extern int BSDmark;\n#define mark BSDmark\n")
+	t.write("main.c", '#include "compat.h"\nint other(void);\n'
+	        "int main(void){ return take(1, 1) + mark + other(); }\n")
+	t.write("sub/there.c", "int other(void){ return 0; }\n")
+	t.write("compat/take_long.c", '#include "../compat.h"\nint mark = 0;\n'
+	        "int take(int a, int b){ return a - b; }\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"{r.stdout}{r.stderr}")
+
+
+@case
+def a_package_whose_directory_is_refused_gives_no_macro(t):
+	"""Section 724. libbsd-overlay keeps a stdio.h of its own, so it was
+	asked about for <stdio.h>. Its directory was refused, as the compiler
+	has that header, and its -DLIBBSD_OVERLAY was passed all the same: in
+	lynx <bsd/stdlib.h> then wanted a <libutil.h> from that directory.
+	The control is a package that has no header of the system's."""
+	inc = os.path.join(t.dir, ".inc")
+	for name, hdr in (("over", "stdio.h"), ("plain", "plain_one.h")):
+		t.write(f".inc/{name}/{hdr}", "int nothing;\n")
+		t.write(f".pc/{name}.pc", f"Name: {name}\nDescription: x\n"
+		        f"Version: 1\nLibs:\nCflags: -isystem {inc}/{name} "
+		        f"-DWITH_{name.upper()}\n")
+	t.write("main.c", "#include <stdio.h>\n#include <plain_one.h>\n"
+	        "#ifdef WITH_OVER\n#error the macro without the headers\n#endif\n"
+	        "#ifndef WITH_PLAIN\n#error no macro\n#endif\n"
+	        "int main(void){ return puts(\"x\") < 0; }\n")
+	r = t.fmake(env={"PKG_CONFIG_PATH": os.path.join(t.dir, ".pc")})
+	check(r.returncode == 0, f"{r.stdout}{r.stderr}")
+
+
+@case
+def another_programs_function_is_not_taken_unasked(t):
+	"""Section 725. `fmake' built sway's swaybar with the render_frame of
+	swaynag, whose file was compiled for swaynag, and said it was built:
+	swaybar/render.c defines one too and had not been compiled, since
+	nothing was left to ask for. Built alone the program was refused. The
+	controls: with one definition it is shared, and a file that the program's
+	own headers lead to is its own, whatever else defines the name."""
+	t.write("bar/main.c", "int frame(void);\nint main(void)"
+	        "{ return frame(); }\n/** @target pbar */\n")
+	t.write("nag/draw.h", "int frame(void);\n")
+	t.write("nag/draw.c", '#include "draw.h"\nint frame(void){ return 2; }\n')
+	t.write("nag/main.c", '#include "draw.h"\nint main(void)'
+	        "{ return frame(); }\n/** @target pnag */\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("pbar").returncode == 2,
+	      f"a function that one file defines is shared: {r.stdout}{r.stderr}")
+
+	t.write("bar/render.c", "int frame(void){ return 1; }\n")
+	for args in ((), ("pbar",), ()):
+		r = t.fmake(*args)
+		out = r.stdout + r.stderr
+		check(r.returncode != 0 and "'frame' is defined by more than one file"
+		      in out and "belongs in pbar" in out,
+		      f"fmake {args} chose between two: {out}")
+	r = t.fmake("pnag")
+	check(r.returncode == 0 and t.run("pnag").returncode == 2,
+	      f"the program with one of its own: {r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

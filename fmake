@@ -274,7 +274,7 @@ SOUGHT_NAMES_MAX = 64
 # package is installed, removed or has its .pc rewritten in place, and the
 # entries written under the old stamp can never be read again.
 HEADER_SIGS_KEPT = 4
-CACHE_VER   = 9   # scans record what generated the file, where it says so
+CACHE_VER   = 10  # scans record the names a macro spells as another
 
 class Lang:
 	"""One source language: how to compile it and what its text means.
@@ -1200,6 +1200,15 @@ RE_FUNC_PTR_DEF = re.compile(
 RE_MACRO_FUNC_DEF = re.compile(
     r'^[^\W\d]\w*[ \t]*\([ \t]*([^\W\d]\w*)[ \t]*\)[ \t\n]*\{', re.M)
 
+# A name spelled as another that holds it: tmux's compat.h has `#define
+# getopt(ac, av, o) BSDgetopt(ac, av, o)', so what its getopt_long.c writes
+# as getopt() the linker knows as BSDgetopt. One name inside the other, as
+# in rpl_ and z_ prefixes too: a header has any number of macros that stand
+# for something else altogether.
+RE_RENAME = re.compile(
+    r'^[ \t]*#[ \t]*define[ \t]+([^\W\d]\w{2,})(?:\([^)\n]*\))?[ \t]+'
+    r'(?!\1\b)(\w*\1\w*)(?:[ \t]*\([^)\n]*\))?[ \t]*$', re.M)
+
 # The class an out-of-line member is defined in, which is how a vtable gets
 # proposed at all. `_ZTV6Widget' is not a string any source spells, so
 # section 15 recorded that nothing scanning for apparent definitions reaches
@@ -2019,6 +2028,7 @@ def scan_source(path):
 	    # everything anybody wrote by hand, which is nearly every file.
 	    "genby":    generated_by(comments),
 	    "defs":     sorted(defs),
+	    "renames":  sorted({(b, a) for a, b in RE_RENAME.findall(code)}),
 	    # The classes this defines a member of, out of line, and the
 	    # namespaces it opens: who a file that replaces a library's own
 	    # function names, where one that overrides it in a class of its
@@ -14497,12 +14507,13 @@ def read_symbols(units, cfg, jobs):
 
 class Closure:
 	__slots__ = ("root", "link", "why", "external", "ambiguous", "modules",
-	             "crate_undefined", "over")
+	             "crate_undefined", "over", "said")
 
 	def __init__(self, root):
 		self.root      = root
 		# {unit rel: {rels}}: taken over those, by the system it names.
 		self.over      = {}
+		self.said      = {}      # symbol -> the provider `settle' named
 		self.link      = [root]
 		self.why       = {}      # unit rel -> (symbol, needed-by rel)
 		self.external  = {}      # symbol -> [unit rels referencing it]
@@ -14711,14 +14722,73 @@ def linker_script_symbols(flags, root):
 	return out
 
 
+def header_says(cur, sym, providers, root_unit):
+	"""The provider that `cur' means by a name several define, or None.
+
+    sway/config.c and swaybar/config.c in sway each define free_config, and
+    swaybar/bar.c includes swaybar/config.h, which declares it: the
+    compiler was told which one. The headers are those it opened, and the
+    one that declares the name has to have the path of one provider more
+    than of any other. Two that differ say nothing, and neither does one
+    that fits two alike.
+
+    Said and not acted on: section 15 has the include graph suggest and
+    never decide, since a wrong link builds and says nothing. Nor is it
+    said where the program's own top directory holds a provider and the one
+    meant is elsewhere. That is a test with a driver.c of its own in place
+    of the one that src/driver.h belongs to.
+
+    C names only: a C++ one is spelled otherwise in the header.
+    """
+	if sym.startswith("_Z") or not cur.dep:
+		return None
+	root = cur.abs[:len(cur.abs) - len(cur.rel)]
+
+	def alike(header, rel):
+		a, b = (os.path.splitext(x)[0].split(os.sep)[::-1]
+		        for x in (header, rel))
+		n = 0
+		while n < min(len(a), len(b)) and a[n] == b[n]:
+			n += 1
+		return n
+	said = set()
+	for dep in parse_depfile(cur.dep) or ():
+		rel = os.path.relpath(os.path.join(root, dep), root)
+		if (rel.startswith("..")
+		        or os.path.splitext(rel)[1] not in HDR_EXTS):
+			continue
+		fits = sorted(((alike(rel, p.rel), p) for p in providers),
+		              key=lambda f: -f[0])
+		if not fits[0][0]:
+			continue
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				if re.search(rf"\b{re.escape(sym)}\b", fh.read()):
+					said.update(p for n, p in fits if n == fits[0][0])
+		except OSError:
+			continue
+	if len(said) != 1:
+		return None
+	took, = said
+	top = root_unit.rel.split(os.sep)[0]
+	if took.rel.split(os.sep)[0] != top and any(
+	        p.rel.split(os.sep)[0] == top for p in providers):
+		return None
+	return took
+
+
 def close_over_symbols(root_unit, units, forced=(), forced_why=None,
-                       via=None, withheld=None):
+                       via=None, withheld=None, settle=None):
 	"""Transitive closure from a root object over undefined symbols.
 
     `forced` units seed the closure alongside the root. They are what nothing
     references -- constructor-registered plugins and dlopen targets -- so they
     have to be asserted, but once seeded their own dependencies resolve
     normally.
+
+    `settle', given (the unit that asks, the symbol, its providers), says
+    which of several is meant, or None: for the stanza a refusal offers,
+    never for a link.
 
     `via' is {symbol: where} for what the root needs because something
     other than its own code says so -- a linker script's ENTRY -- so the
@@ -14759,6 +14829,7 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 		linked_strong |= u.strong
 		linked_weak |= u.weak
 	frontier = list(seeds)
+	settled = {}        # {symbol: its providers}, where `settle' said one
 
 	while frontier:
 		cur = frontier.pop()
@@ -14785,6 +14856,12 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 					cl.over.setdefault(_ours[0].rel, set()).update(
 					    p.rel for p in providers if p is not _ours[0])
 					providers = _ours
+				elif settle:
+					_said = settle(cur, sym, providers)
+					if _said:
+						settled[sym] = providers
+						cl.said[sym] = _said.rel
+						providers = [_said]
 			if len(providers) > 1:
 				cl.ambiguous.append((sym, [p.rel for p in providers]))
 				continue
@@ -14812,6 +14889,12 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 				cl.why[p.rel] = (sym, via[sym] if via and cur is root_unit
 				                 and sym in via else cur.rel)
 				frontier.append(p)
+
+	# It holds where all who ask for the name are given the same one.
+	for sym, providers in sorted(settled.items()):
+		if len({settle(u, sym, providers)
+		        for u in cl.link if sym in u.undef}) > 1:
+			cl.ambiguous.append((sym, [p.rel for p in providers]))
 
 	for u in cl.link:
 		for sym in u.undef:
@@ -17570,8 +17653,18 @@ def propose_from_headers(units, pkg, store, proj=None, cfg=None):
 					      f"libraries and not its -I: naming its "
 					      f"directory would resolve {name} to that "
 					      f"package's file instead")
+				# With them the macros, where the directory has this very
+				# header: they are for the headers there, and this build
+				# uses the system's. libbsd-overlay's has a stdio.h, so
+				# every file of a tree was given -DLIBBSD_OVERLAY, under
+				# which <bsd/stdlib.h> includes <libutil.h> (lynx).
+				_theirs = any(os.path.isfile(os.path.join(
+				                  u[1] if len(u) > 1 else u[0][2:], name))
+				              for u in units
+				              if u[0].startswith(PATH_CFLAGS))
 				units = [u for u in units
-				         if not u[0].startswith(PATH_CFLAGS)]
+				         if not u[0].startswith(PATH_CFLAGS)
+				         and not (_theirs and u[0].startswith("-D"))]
 			for u in units:
 				f = u[0]
 				# The directory is the unit's own argument where the flag
@@ -23202,6 +23295,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# offered once: a symbol already tried is tried again only for a
 	# fragment whose includer has since been compiled and did not export it.
 	fragments_retried = set()
+	tried_twice, reached = set(), {}     # see `borrowed' in the loop below
 	# What widening compiled, and the names it compiled each one for.
 	tried_for = {}
 	# What failed to compile as a guess and turned out not to be needed.
@@ -24211,6 +24305,27 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		for cl in closures.values():
 			unresolved |= set(cl.external)
 		fresh = unresolved - tried
+		# And what a program took from a file it has no other tie to, there
+		# only because another program wanted it. Another source may define
+		# the same name and never have been compiled, as nothing was left
+		# to ask for: `fmake' built swaybar with swaynag's render_frame and
+		# said it was built, where `fmake swaybar' alone compiles both and
+		# refuses. Compiled now, so that it is refused here too.
+		borrowed = set()
+		for t, cl in closures.items():
+			if t.kind != "exe" or t.members or cl.root.crate_exe:
+				continue
+			if t not in reached:
+				reached[t] = proj.candidates(t.rel)
+			_asked = set().union(*(u.undef or () for u in cl.link))
+			for u in cl.link:
+				if (u is not cl.root and not u.archive
+				        and u.rel not in reached[t]
+				        and u.rel not in generated
+				        and not u.rel.startswith(STATE_DIR + os.sep)):
+					borrowed |= {x for x in _asked & set(u.strong or ())
+					             if not x.startswith("_Z")}
+		borrowed -= tried_twice
 
 		def _owed_fragments():
 			"""Fragments whose includers are all compiled and did not
@@ -24246,11 +24361,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		owed = None
 		if args.widen_all or args.dry_run:
 			break
-		if not fresh:
+		if not fresh and not borrowed:
 			owed = _owed_fragments()
 			if not owed:
 				break
 		tried |= fresh
+		tried_twice |= borrowed
 
 		# fmake runs moc, uic and rcc itself, so a file one of them wrote
 		# is never what a link is missing: the output for every class this
@@ -24282,8 +24398,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# Excluding roots turns that reported, explained refusal into a
 		# link error about a symbol nothing defines, and three cases
 		# say so.
-		pool = [rel for rel in srcs
-		        if rel not in units and rel not in crate_members]
+		_not_yet = [rel for rel in srcs
+		            if rel not in units and rel not in crate_members]
 		# A fragment comes back as a unit of its own when its includer,
 		# compiled, did not deliver what the fragment defines: a symbol it
 		# defines is still unresolved and the includer's object is here.
@@ -24292,7 +24408,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# its alarm part, so everywhere else -- and for the core part on
 		# the 8051 itself -- rv3028.c is a unit, while an arch file whose
 		# includer exports its functions stays a fragment.
-		theirs = [rel for rel in pool if scans[rel].get("genby")
+		theirs = [rel for rel in _not_yet if scans[rel].get("genby")
 		          and not rel.startswith(STATE_DIR + os.sep)]
 		# And the second route, which is the one the candidate filter
 		# does not close: widening draws from `srcs' after candidates
@@ -24303,12 +24419,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# shape and was reporting it rather than declining it.
 		#
 		# No `_asked' exemption needed here: a file somebody named is a
-		# target root, so it is already a unit, and `pool' excludes
+		# target root, so it is already a unit, and `_not_yet' excludes
 		# units.
-		theirs_tests = [rel for rel in pool if _their_test(rel)]
-		mine = set(pool) - set(theirs) - set(theirs_tests)
+		theirs_tests = [rel for rel in _not_yet if _their_test(rel)]
+		mine = set(_not_yet) - set(theirs) - set(theirs_tests)
 		rest = [Unit(rel, root, objdir, scans[rel])
-		        for rel in pool if rel in mine]
+		        for rel in _not_yet if rel in mine]
 		theirs_syms = (library_members(cfg, fresh, their_libs, cache, jobs,
 		                               target_ident)
 		               if their_libs else set())
@@ -24325,6 +24441,13 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			      f"itself is tried for them")
 		extra = [(u, _names) for u, _names in offered(rest)
 		         if not guess_already_failed(u.rel, _names)]
+		# And by the name it is written under, where a macro renames it.
+		_as = {a for r in scans.values()
+		       for b, a in r.get("renames") or () if b in fresh}
+		extra += [(u, _names) for u, _names
+		          in widen_candidates(_as | borrowed, rest)
+		          if not any(u is o for o, _n in extra)
+		          and not guess_already_failed(u.rel, _names)]
 		# Said only where it changed the answer, which is this section's
 		# own rule for the generated-file case below.
 		if theirs_tests:
@@ -24606,10 +24729,40 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# it writes the answer, and re-parsing a block fmake just built
 		# would be a second place for the two to disagree.
 		advice, stanzas, offers = [], [], []
+		_heard = {}
 		seen_advice, seen_stanza = set(), set()
 		for t, _sym, providers in trouble:
 			reach = proj.candidates(t.rel)
+			if t.kind == "exe" and t not in _heard:
+				# The whole link set that the answers below would give:
+				# swaynag's own files as the include graph has them are
+				# without common/cairo.c, which no header leads to. What
+				# the files that ask have opened comes first, and the
+				# graph where they say nothing: sway has three config.h,
+				# each with a config.c, and by that name alone none is
+				# anybody's.
+				def _settle(cur, sym, among, reach=reach, t=t):
+					_one = [p for p in among if p.rel in reach]
+					return (header_says(cur, sym, among, _root_unit(t))
+					        or (_one[0] if len(_one) == 1 else None))
+				_cl = close_over_symbols(
+				    _root_unit(t), schema_pool(t), forced, forced_why,
+				    None, root_interposers, _settle)
+				_heard[t] = None if _cl.ambiguous else _cl
 			mine = [p for p in providers if p in reach]
+			if _heard.get(t):
+				# Not while a file that belongs in the list has yet to
+				# compile, as what it needs is not known: the stanza would
+				# leave that out and be pasted all the same.
+				_owing = set().union(
+				    *(symbol_tokens(x) for x in _heard[t].external))
+				if any(_owing.intersection(
+				           scans.get(k.partition("\0")[0], {}).get("defs")
+				           or ()) for k in broken):
+					continue
+				mine = [_heard[t].said[_sym]] if _sym in _heard[t].said \
+				       else mine
+				reach = {u.rel for u in _heard[t].link}
 			if len(mine) != 1:
 				continue
 			# Keyed on the SYMBOL as well, and naming it, because the header
@@ -24879,6 +25032,13 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 				    f"{', '.join(sorted(taken))}. Read what was written, "
 				    f"then run fmake again.")
 			die("nothing was answered, so the build is still stuck")
+		_whole = sorted({t.name for t in wanted if t.kind == "exe"}
+		                - {t.name for t, _s, _p in trouble})
+		if _whole:
+			_head, _rest = capped(_whole, 6)
+			lines += ["", "The rest build by name: fmake " + " ".join(_head)
+			          + (f" ... and {_rest} more (-v for all)"
+			             if _rest else "")]
 		die("\n".join(lines))
 
 	# ---- one program's root inside another's link set -----------------
