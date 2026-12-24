@@ -784,6 +784,7 @@ that had been green about nothing for five commits ·
 [732. A D-Bus adaptor from its XML](#732-a-d-bus-adaptor-from-its-xml)
 [733. The moc output of the header that was read](#733-the-moc-output-of-the-header-that-was-read)
 [734. The translations and settings a program opens](#734-the-translations-and-settings-a-program-opens)
+[735. A desktop entry that is still a template](#735-a-desktop-entry-that-is-still-a-template)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -53025,9 +53026,26 @@ viewnior, xarchiver, xfburn and xfce4-taskmanager. That found `ALL_LINGUAS`, the
 plugins' schema, and `xfce_textdomain`, which takes the domain where the others
 do.
 
-Not done: Qt's `.qm` files installed beside a program, since the directory is put
-together at run time; and `.desktop.in` or `.gschema.xml.in`, which a build fills
-in.
+Not done: Qt's `.qm` files installed beside a program. gettext has one place for
+a catalogue and Qt has none, so each program puts its directory together: of
+eight from the archive, qterminal and lximage-qt name it where they load it, and
+the others pass it through functions of their own. A rule with lrelease and
+`@data` says it. gdbus-codegen stays out too, as two programs of ten run it.
 
 Cases `an_install_carries_the_translations_and_schema_a_program_opens` and
 `the_languages_are_those_the_tree_ships`.
+
+## 735. A desktop entry that is still a template
+
+Seven of ten desktop programs from the archive keep `x.desktop.in` or
+`x.metainfo.xml.in`, whose translations a build merges in from `po/`. Named with
+`@desktop`, the template was installed as it stood, as `x.desktop.in`, where no
+desktop looks, and nothing said so.
+
+msgfmt does the merging, with the languages of `po/LINGUAS`, and the finished
+file is installed under its own name. That is a rule like section 734's, so an
+ejected build and a package have it. A template with `@bindir@` or intltool's
+`_Name` in it is refused: msgfmt fills in neither, and an entry with one left
+in it does not start the program.
+
+Case `a_desktop_entry_that_is_a_template_is_filled_in`.

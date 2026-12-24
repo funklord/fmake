@@ -644,7 +644,7 @@ like `@brief` are ignored.
 | `@headers PATH…` | A library's public headers, for `--install` |
 | `@man PATH…` | Manual pages, installed under `man<N>` by their suffix |
 | `@aliases NAME…` | Other names this program installs under, as links beside it — a program that reads `argv[0]` gets a second command rather than a flag |
-| `@desktop PATH…` / `@icons PATH…` / `@metainfo PATH…` | A program's desktop entry, icons (SVG, or a square PNG sized from its own header) and AppStream metainfo, installed where a desktop looks |
+| `@desktop PATH…` / `@icons PATH…` / `@metainfo PATH…` | A program's desktop entry, icons (SVG, or a square PNG sized from its own header) and AppStream metainfo, installed where a desktop looks; a `.desktop.in` or `.metainfo.xml.in` is filled in from `po/` first |
 | `@dbus PATH…` / `@udev PATH…` / `@polkit PATH…` | A system-bus policy (`.conf`, to `share/dbus-1/system.d`), udev rules (`.rules`, to `lib/udev/rules.d`) and a PolicyKit action (`.policy`, to `share/polkit-1/actions`), installed where those daemons read |
 | `@data PATH…` | Data files (globs, `**` and all) installed under `share/<program>/`, each keeping its path relative to the tree; name files, not a directory |
 | `@completion PATH` | A bash completion, installed to `share/bash-completion/completions/` under the command name (not the file's) — one per program |

@@ -51777,6 +51777,41 @@ def the_languages_are_those_the_tree_ships(t):
 	      f"{got}\n{r.stdout}{r.stderr}")
 
 
+@case
+def a_desktop_entry_that_is_a_template_is_filled_in(t):
+	"""Section 735. `@desktop x.desktop.in' installed the template under that
+	name, where no desktop looks. msgfmt merges the translations in. The
+	control is a template with a value of its build's in it, which is
+	refused by name."""
+	if not shutil.which("msgfmt"):
+		raise Skip("no msgfmt here")
+	entry = "[Desktop Entry]\nType=Application\nName=Greet\nExec=greet\n"
+	t.write("data/greet.desktop.in", entry)
+	t.write("po/sv.po", 'msgid ""\nmsgstr "Content-Type: text/plain; '
+	        'charset=UTF-8\\n"\n\nmsgid "Greet"\nmsgstr "Halsa"\n')
+	t.write("main.c", "/** @target greet\n * @desktop data/greet.desktop.in\n"
+	        " */\nint main(void) { return 0; }\n")
+	inst = os.path.join(t.dir, "inst")
+
+	def installed():
+		at = os.path.join(inst, "share/applications")
+		check(os.listdir(at) == ["greet.desktop"], str(os.listdir(at)))
+		with open(os.path.join(at, "greet.desktop")) as fh:
+			return fh.read()
+	r = t.fmake("--install", "--prefix", inst)
+	check(r.returncode == 0 and installed() == entry
+	      and "po/LINGUAS" in r.stdout + r.stderr,
+	      f"without a LINGUAS: {r.stdout}{r.stderr}")
+	t.write("po/LINGUAS", "sv\n")
+	r = t.fmake("--install", "--prefix", inst)
+	check(r.returncode == 0 and "Name[sv]=Halsa" in installed(),
+	      f"{r.stdout}{r.stderr}")
+	t.write("data/greet.desktop.in", entry.replace("=greet", "=@bindir@/greet"))
+	r = t.fmake("--install", "--prefix", inst)
+	check(r.returncode != 0 and "@bindir@" in r.stdout + r.stderr,
+	      f"an entry that starts nothing: {r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

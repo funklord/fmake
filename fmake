@@ -4930,6 +4930,9 @@ RE_TEXT_DOMAIN = re.compile(
 RE_PO_NAME = re.compile(r"([a-z]{2,3}(?:_[A-Z]{2})?(?:@\w+)?)\.po")
 RE_ALL_LINGUAS = r'(?ms).*?^[ \t]*ALL_LINGUAS=["\']?([^"\')]*)'
 RE_SCHEMA_ID = re.compile(r'<schema\b[^>]*\bid\s*=\s*["\']([^"\']+)')
+# A desktop entry or metainfo file somebody declared as the template it is
+# made from, and the finished file: {x.desktop.in: x.desktop as generated}.
+_FILLED = {}
 # What a linked file opens by name once it runs, and so what an install has
 # to carry: (the files that open it, source, install directory, name).
 _OPENED = []
@@ -4992,6 +4995,63 @@ def _catalogues(root, conf, domains):
 		out[domain] = {l: p for l, p in dirs[at[0]].items()
 		               if listed is None or l in listed}
 	return out
+
+
+def filled_templates(root, conf, scans, writing):
+	"""Rules for the `x.desktop.in' and `x.metainfo.xml.in' that are declared.
+
+    Their translations are merged in from po/ by msgfmt, as meson's
+    i18n.merge_file has it do. Installed as it stood, the template had a name
+    no desktop looks for (section 735). A template that also holds a value
+    of its build's, `@bindir@', or intltool's `_Name', is refused: neither
+    is msgfmt's to fill in, and an entry with one left in it is broken.
+    """
+	_FILLED.clear()
+	named = {}
+	for sec in (conf.data.get("target") or {}).values():
+		for kind in ("desktop", "metainfo"):
+			named.update(dict.fromkeys(sec.get(kind, []), kind))
+	for scan in scans.values():
+		ann = Ann(scan.get("dirs"))
+		for kind in ("desktop", "metainfo"):
+			named.update(dict.fromkeys(ann.items(kind), kind))
+	dirs = {os.path.dirname(p) for p in find_ext(root, ".po")
+	        if not exclude_by_pattern(conf, p)}
+	at = "po" if "po" in dirs else next(iter(dirs)) if len(dirs) == 1 else None
+	rules = {}
+	for rel, kind in sorted(named.items()):
+		if not rel.endswith(".in") \
+		   or not os.path.isfile(os.path.join(root, rel)):
+			continue
+		with open(os.path.join(root, rel), errors="replace") as fh:
+			text = fh.read()
+		left = re.search(r"@\w+@|^_\w+(?==)|<_\w+", text, re.M)
+		if left:
+			die(f"@{kind} {rel!r} is a template, and {left[0]!r} in it is "
+			    f"filled in by the tree's own build\n"
+			    f"    name the finished file instead; where that build is "
+			    f"not run, a [generate.*] rule can make it")
+		out = os.path.join(LOCALE_DIR, os.path.basename(rel)[:-len(".in")])
+		_FILLED[rel] = out
+		pos = sorted(p for p in find_ext(root, ".po")
+		             if os.path.dirname(p) == at)
+		if pos and not os.path.isfile(os.path.join(root, at, "LINGUAS")):
+			if writing:
+				warn(f"{os.path.basename(out)} is installed without its "
+				     f"translations: msgfmt takes the languages from "
+				     f"{at}/LINGUAS, and there is none")
+			pos = []
+		if pos and writing and not shutil.which("msgfmt"):
+			die(f"@{kind} {rel!r} is a template that gettext's msgfmt fills "
+			    f"in with the translations of {at}, and it is not installed")
+		how = "--desktop" if kind == "desktop" else "--xml"
+		rules[f"locale {out}"] = {
+		    "inputs": [rel, *pos], "outputs": [out], "inferred": True,
+		    "command": f"msgfmt {how} --template={shlex.quote(rel)} "
+		               f"-d {shlex.quote(at or '.')} -o $out"
+		               if pos else "cp $in $out",
+		    "description": f"{os.path.basename(out)} from {rel}"}
+	return rules if writing else {}
 
 
 def opened_by_name(root, conf, srcs, hdrs, writing):
@@ -21188,6 +21248,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		    root, conf, [r for r in _compiled + configured_srcs
 		                 if not r.startswith(STATE_DIR + os.sep)], hdrs,
 		    bool(args.install or args.eject))
+		_said.update(filled_templates(
+		    root, conf, {r: scans[r] for r in _compiled},
+		    bool(args.install or args.eject)))
 	conf.inferred_rules.update(_said)
 	if _said and not args.dry_run:
 		prune_generated(root, LOCALE_DIR,
@@ -31646,6 +31709,7 @@ def install_plan(targets, closures, root):
 					        [os.path.dirname(u.rel) for u in units
 					         if u is not None],
 					        f"a @{kind} path"))
+				f = _FILLED.get(f, f)
 				directory, name = furniture_landing(kind, f, root)
 				planned.append(("tree", f, directory, name, 0o644))
 
