@@ -781,6 +781,7 @@ that had been green about nothing for five commits ·
 [729. Files for another system, by a set of names](#729-files-for-another-system-by-a-set-of-names)
 [730. A name that a macro makes](#730-a-name-that-a-macro-makes)
 [731. The copy of gettext in intl/](#731-the-copy-of-gettext-in-intl)
+[732. A D-Bus adaptor from its XML](#732-a-d-bus-adaptor-from-its-xml)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -51843,10 +51844,7 @@ a `config.h`, or a macro section 693 points at. The exception is wev's
 `wayland-tablet-protocol.h`, written from `tablet-unstable-v2.xml`. Nothing
 could guess that, and fmake says which line of wev's Makefile writes it.
 
-**Not done: a D-Bus adaptor.** Qt's qdbusxml2cpp is as common (featherpad,
-screengrab), but the name of its header and the class it adapts are chosen
-in the build file: `featherpadadaptor.h` comes from
-`org.featherpad.Application.xml`. A `[generate.*]` rule says it.
+**A D-Bus adaptor** was left out here, and is section 732.
 
 With it, section 679's search for what writes a header looks in the build
 files down to the one that wanted it, and not at the root alone:
@@ -52944,3 +52942,26 @@ the toolchain has a `libintl.h` of its own, and that is said. A `config.status`
 with `USE_INCLUDED_LIBINTL` at `yes` keeps it in.
 
 Case `a_bundled_gettext_is_left_to_the_system_that_has_one`.
+
+## 732. A D-Bus adaptor from its XML
+
+A walk through section 1's audience, desktop applications, rather than through
+the tree: of seven Qt programs, featherpad, keepassxc and lxqt-notificationd
+include a header that Qt's qdbusxml2cpp writes in their builds. Section 695 left
+it out, as the header's name and the class behind it are the build's to choose.
+
+- **The name** has a default in Qt's own macros: the last part of the
+  interface's, in lower case, and `adaptor` or `interface`. An include of such a
+  name, with one XML file of that part that holds an `<interface>`, is written.
+- **The class** can be left out, and then the adaptor calls the object's methods
+  by name when it runs. One that is no slot does nothing, and says so only on
+  stderr: a wrong build that looks right. So it is read where it is written
+  out, in the program's own `qt_add_dbus_adaptor(SRCS x.xml window.h Window)`,
+  whose other arguments give a name that is not the default, as featherpad's.
+  The compiler then checks every method. Only a call with no variable in it is
+  read. Without one the general form is written, and the risk is said.
+
+The rules are like section 695's: a dry run, an ejected build and a package need
+nothing of their own. featherpad and screengrab build.
+
+Case `a_dbus_adaptor_is_written_from_its_xml`.
