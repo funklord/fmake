@@ -1,3 +1,14 @@
+fmake (1.01-023) unstable; urgency=medium
+
+  * --install, and an ejected build's, carry a program's translations and
+    its GSettings schema, found by the names the source opens them under.
+  * A Qt D-Bus adaptor or interface header is written from its XML, with
+    the class it calls read from the tree's CMake file.
+  * Two programs that each have a class of one name are each given the moc
+    output of the header they read.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 09:26:44 +0100
+
 fmake (1.01-022) unstable; urgency=medium
 
   * A function is found where a macro makes its name, as sox names its
