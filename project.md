@@ -785,6 +785,7 @@ that had been green about nothing for five commits ·
 [733. The moc output of the header that was read](#733-the-moc-output-of-the-header-that-was-read)
 [734. The translations and settings a program opens](#734-the-translations-and-settings-a-program-opens)
 [735. A desktop entry that is still a template](#735-a-desktop-entry-that-is-still-a-template)
+[736. A form that another build had read](#736-a-form-that-another-build-had-read)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -53049,3 +53050,27 @@ ejected build and a package have it. A template with `@bindir@` or intltool's
 in it does not start the program.
 
 Case `a_desktop_entry_that_is_a_template_is_filled_in`.
+
+## 736. A form that another build had read
+
+Where a configured build directory holds a header a source wants, fmake uses it.
+After `cmake --build build`, CMake's `ui_dialog.h` is in there. It was taken for
+one of those, so uic did not run, and a `.ui` edited after that went into the
+program as it had been: exit 0, `* built`, and the old window. In every release
+since 86e2334 of the same day, and met by lxqt-runner, whose tree a sweep had
+built with CMake as well.
+
+A header that fmake writes itself is never looked for in another build's
+directory. Rules were already left out there. uic's and situc's plans are not
+rules, and are now.
+
+qmake and make have the same trap in another place, as they build beside the
+sources: `ui_dialog.h`, `parse.c`, `scan.c`, `x.pb.h`. What the tree holds is
+used, since a release ships the parser its author tested, and a quoted include
+finds the header beside its source before any that fmake writes. So it is said,
+with the file to remove, where the file has its generator's banner, is older
+than what it was made from and is not tracked by git. A checkout's times are
+when it was made, and what somebody committed stays theirs.
+
+Cases `a_form_is_read_and_not_another_builds_header_of_it` and
+`a_file_made_before_its_source_was_edited_is_said`.

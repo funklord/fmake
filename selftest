@@ -51812,6 +51812,66 @@ def a_desktop_entry_that_is_a_template_is_filled_in(t):
 	      f"an entry that starts nothing: {r.stdout}{r.stderr}")
 
 
+@case
+def a_form_is_read_and_not_another_builds_header_of_it(t):
+	"""Section 736. CMake had built in build/, so its ui_dialog.h was used as
+	what a configured directory holds, and an edited dialog.ui was not seen.
+	The control is a config.h there, which nothing here writes."""
+	_need_qt()
+	form = ('<ui version="4.0"><class>Dialog</class><widget class="QObject" '
+	        'name="{}"/></ui>\n')
+	t.write("dialog.ui", form.format("second"))
+	t.write("build/CMakeCache.txt", "CMAKE_PROJECT_NAME:STATIC=p\n")
+	t.write("build/config.h", "#define ANSWER 0\n")
+	t.write("build/p_autogen/include/ui_dialog.h",
+	        "#error CMake's header of the form as it was\n")
+	t.write("main.cpp", '#include "config.h"\n#include "ui_dialog.h"\n'
+	        "int main() { return ANSWER; }\n/** @target prog */\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 0
+	      and "build/config.h" in r.stdout + r.stderr,
+	      f"{r.stdout}{r.stderr}")
+
+
+@case
+def a_file_made_before_its_source_was_edited_is_said(t):
+	"""Section 736. qmake and make build beside the sources, and what they
+	left is used: a form or a grammar edited after that was not in the
+	program, and nothing said so. The controls: one that is newer, one
+	that git tracks, and one that no generator wrote."""
+	_need_qt()
+	t.write("dialog.ui", '<ui version="4.0"><class>Dialog</class>'
+	        '<widget class="QObject" name="Dialog"/></ui>\n')
+	t.write("ui_dialog.h", "/*****\n** Form generated from reading UI file "
+	        "'dialog.ui'\n*****/\n")
+	t.write("main.cpp", '#include "ui_dialog.h"\nextern "C" int yyparse(void);'
+	        '\nint main() { return yyparse(); }\n')
+	t.write("parse.y", "%token A\n%%\nall: A;\n%%\n")
+	t.write("parse.c", "/* A Bison parser, made by GNU Bison 3.8.2.  */\n"
+	        "int yyparse(void) { return 0; }\n")
+	t.write("lex.l", "%%\n%%\n")
+	t.write("lex.c", "/* by hand */\nint yylex(void) { return 0; }\n")
+
+	def aged(names, seconds):
+		at = time.time() - seconds
+		for n in names:
+			os.utime(os.path.join(t.dir, n), (at, at))
+
+	def said():
+		r = t.fmake()
+		check(r.returncode == 0, f"{r.stdout}{r.stderr}")
+		return sorted(re.findall(r"remove (\S+), and", r.stdout + r.stderr))
+	aged(["dialog.ui", "parse.y", "lex.l"], 60)
+	check(said() == [], "a file newer than its source was called old")
+	aged(["ui_dialog.h", "parse.c", "lex.c"], 600)
+	got = said()
+	check(got == ["parse.c", "ui_dialog.h"], f"said of {got}")
+	subprocess.run("git init -q . && git add ui_dialog.h", shell=True,
+	               cwd=t.dir, check=True, capture_output=True)
+	got = said()
+	check(got == ["parse.c"], f"one is committed, and it said {got}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):
