@@ -43174,6 +43174,28 @@ def a_vendored_submodule_is_fetched_by_the_build(t):
 		check(not os.path.exists(os.path.join(sub, "extra.c")),
 		      "the submodule was left at its own commit, so the build "
 		      "either moved the pin or ignored the drift")
+		# Section 728: it was somebody's own, so the way back is said.
+		said = moved.stdout + moved.stderr
+		check("which no commit here has recorded" in said,
+		      f"a version was put away without a word: {said}")
+		ours = re.search(r"record it: (git .*)", said).group(1)
+		subprocess.run(ours, shell=True, capture_output=True)
+		kept = subprocess.run([FMAKE, "-C", fresh], capture_output=True,
+		                      text=True, env=dict(os.environ, **env))
+		check(os.path.exists(os.path.join(sub, "extra.c"))
+		      and "SUB" not in kept.stdout,
+		      f"what it said to do does not keep it: {ours}: {kept.stdout}")
+
+		# A stale one is put back with no such advice.
+		git(fresh, "-c", "user.email=t@e", "-c", "user.name=t",
+		    "commit", "-qm", "take up the new one")
+		git(sub, "checkout", "-q", "HEAD~1")
+		stale = subprocess.run([FMAKE, "-C", fresh], capture_output=True,
+		                       text=True, env=dict(os.environ, **env))
+		check(os.path.exists(os.path.join(sub, "extra.c"))
+		      and "SUB" in stale.stdout
+		      and "has recorded" not in stale.stdout + stale.stderr,
+		      f"a stale checkout: {stale.stdout}{stale.stderr}")
 	finally:
 		shutil.rmtree(work, ignore_errors=True)
 

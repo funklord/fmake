@@ -33709,6 +33709,36 @@ def submodules_to_fetch(root):
 	return out
 
 
+def moved_on_purpose(root, path):
+	"""The commit a submodule was moved to by hand, or None if it is stale.
+
+    Both are `at a different commit' to git. A stale checkout is at a commit
+    that this tree recorded once, before a pull or a checkout moved the
+    gitlink from under it. One that no commit here has recorded is somebody's
+    at work, taking up a new version. It is put back all the same, as the
+    copyright holder's rule has it, and the reader is told how to keep it:
+    hydra's qtkit was put back twice under a build whose sources were for
+    the new one, with no word of which that was (section 728). The reflog
+    is asked as well, since an amended commit recorded it too.
+    """
+	where, spec = submodule_owner(root, path)
+	try:
+		head = subprocess.run(
+		    ["git", "-C", os.path.join(root, path), "rev-parse", "HEAD"],
+		    capture_output=True, text=True, errors="replace", timeout=30)
+		if head.returncode != 0:
+			return None
+		at = head.stdout.strip()
+		log = subprocess.run(
+		    ["git", "-C", where, "log", "--all", "--reflog", "-1",
+		     "--diff-merges=first-parent", "--format=%h",
+		     f"--find-object={at}", "--", spec],
+		    capture_output=True, text=True, errors="replace", timeout=120)
+	except (OSError, subprocess.SubprocessError):
+		return None
+	return at if log.returncode == 0 and not log.stdout.strip() else None
+
+
 def fetch_submodules(root, dry_run=False, excluded=None):
 	"""Fetch what the tree vendors, before anything looks at the tree.
 
@@ -33784,6 +33814,16 @@ def fetch_submodules(root, dry_run=False, excluded=None):
 			where, spec = submodule_owner(root, path)
 			cmd = ["git", "-C", where, "submodule", "update", "--init",
 			       "--", spec]
+			moved = (moved_on_purpose(root, path)
+			         if why == "at a different commit" else None)
+			if moved:
+				_at = shlex.quote(os.path.join(where, spec))
+				warn(f"{path} {'would be' if dry_run else 'is'} put back "
+				     f"from {moved[:10]}, which no commit here has "
+				     f"recorded, to the commit this tree names\n"
+				     f"    to build with {moved[:10]}, record it: git -C "
+				     f"{_at} checkout {moved[:10]} && git -C "
+				     f"{shlex.quote(where)} add {shlex.quote(spec)}")
 			if dry_run:
 				print(" ".join(shlex.quote(c) for c in cmd))
 				continue

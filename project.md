@@ -777,6 +777,7 @@ that had been green about nothing for five commits ·
 [725. Another program's function, taken unasked](#725-another-programs-function-taken-unasked)
 [726. The headers of a file found by a symbol](#726-the-headers-of-a-file-found-by-a-symbol)
 [727. A main under another name](#727-a-main-under-another-name)
+[728. A submodule somebody moved](#728-a-submodule-somebody-moved)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52860,3 +52861,23 @@ that does so for another system alone is guessed wrong and corrected by the
 object, as with any `main` behind a condition.
 
 Case `a_main_spelled_by_a_header_is_a_program`.
+
+## 728. A submodule somebody moved
+
+Reported by hydra (2026-12-24): its `qtkit` was checked out at a new version,
+to take it up, and not yet staged. A `fmake --eject` beside that put it back to
+the recorded commit, twice, with `SUB qtkit (at a different commit)` as the
+whole of what it said, and the sources written for the new version stopped
+linking.
+
+git calls both a stale checkout and a new version "a different commit". The
+history tells them apart: a stale one is at a commit that this tree recorded
+once, and one that no commit here has recorded is somebody's at work. For the
+second, the message says now which commit was put away, and the command that
+goes back to it and records it.
+
+**Open, the holder's**: whether such a checkout should be left where it is and
+built, with that said, rather than put back. The rule of 2026-09-07 is that a
+build updates a submodule to the commit the gitlink names, and the case
+`a_vendored_submodule_is_fetched_by_the_build` holds fmake to it for a commit of
+somebody's own as well. A stale checkout would be updated as before.

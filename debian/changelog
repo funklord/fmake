@@ -12,6 +12,8 @@ fmake (1.01-021) unstable; urgency=medium
   * The config.h that configure wrote is taken where a tree has another.
   * A program whose main() is written under another name, as tmain(), is
     found.
+  * A submodule put back from a version that nobody has recorded is said
+    to be, with the command that keeps it.
 
  -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 03:56:32 +0100
 
