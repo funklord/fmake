@@ -1,3 +1,17 @@
+fmake (1.01-020) unstable; urgency=medium
+
+  * A file named for windows on a screen, as irssi's fe-windows.c and
+    tmux's cmd-list-windows.c, is built again: 1.01-019 took it for
+    Microsoft's and left it out.
+  * In a tree that its own configure, meson or cmake has configured, the
+    config.h that step wrote is used, and the defines and flags that it
+    passes are given by value for fmake.toml.
+  * Directories side by side for different systems are one choice, and of
+    several files that define a name, the one named for this system is
+    linked.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 01:50:43 +0100
+
 fmake (1.01-019) unstable; urgency=medium
 
   * Many more released programs and libraries build with no file of

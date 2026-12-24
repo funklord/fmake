@@ -183,7 +183,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-019"
+VERSION     = "1.01-020"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -4359,6 +4359,13 @@ def configured_headers(root, conf, cfg, scans, hdrs, dirs, declared):
 		if exclude_by_pattern(conf, rel):
 			continue
 		for kind, name, _line in scan.get("incs") or ():
+			if name.startswith("../"):
+				# Of the tree's own where it is there, and else by what
+				# follows, in the configured directory's copy.
+				if os.path.isfile(os.path.join(
+				        root, os.path.dirname(rel), name)):
+					continue
+				name = name[3:]
 			if (name in tails or name.startswith(("/", "."))
 			        or os.path.basename(name) in made
 			        or os.path.splitext(name)[1] not in HDR_EXTS
@@ -5435,6 +5442,12 @@ def include_root_for(resolved, inc_name):
 	# trusting the rest of for.
 	# Either separator: a generated header's path is joined by the OS, and
 	# hosted on Windows that is `.fmake\ui\ui_form.h' (section 611).
+	if inc_name.startswith("../"):
+		# sway's "../include/config.h", which its build writes in
+		# build/include: from there, up one and down again.
+		tail = inc_name[3:].replace("/", os.sep)
+		if resolved.endswith(os.sep + tail):
+			return resolved[:-len(tail)] + tail.split(os.sep)[0]
 	cut = len(resolved) - len(inc_name)
 	on_boundary = (resolved.endswith(inc_name)
 	               and (cut == 0 or resolved[cut - 1] in ("/", os.sep)))
@@ -7269,7 +7282,9 @@ def filename_platform(rel):
 	# An os after a hyphen as well: ninja's subprocess-win32.cc, tmux's
 	# osdep-openbsd.c. Not an arch: binutils' aarch64-dis.c and
 	# elfnn-aarch64.c are about that arch and are built on any.
-	seps = {w: ("_", "-") if k == "os" else ("_",)
+	# Nor `windows': irssi's fe-windows.c and tmux's cmd-list-windows.c
+	# are about windows on a screen.
+	seps = {w: ("_", "-") if k == "os" and w != "windows" else ("_",)
 	        for w, (k, _v) in PLATFORM_SUFFIXES.items()}
 	for word in _PLATFORM_ORDER:
 		if stem.endswith(tuple(s + word for s in seps[word])):
@@ -7282,6 +7297,75 @@ def filename_platform(rel):
 			kind, value = PLATFORM_SUFFIXES[word]
 			return kind, value, word
 	return None
+
+
+# What a directory for one system is called. `win' and `mac' can be other
+# things in a file's name; here a sibling with the same files has to agree.
+SYSTEM_DIR_NAMES = {
+    "linux": "linux", "darwin": "darwin", "macos": "darwin", "osx": "darwin",
+    "macosx": "darwin", "mac": "darwin", "windows": "windows",
+    "win32": "windows", "win64": "windows", "win": "windows",
+    "freebsd": "freebsd", "openbsd": "openbsd", "netbsd": "netbsd",
+    "dragonfly": "dragonfly", "dragonflybsd": "dragonfly",
+    "solaris": "solaris", "sunos": "solaris", "android": "android",
+    "haiku": "haiku", "aix": "aix", "hpux": "hpux",
+}
+_SYSTEM_DIR = {}                    # {directory: (system, {its rivals'})}
+_BUILT_FOR = [None]
+
+
+def note_system_dirs(rels, want_os=None):
+	"""Find the directories that hold one system's half of the tree.
+
+    htop has linux/, darwin/, freebsd/ and five more with a Platform.c and
+    a ProcessField.h in each, and btop src/linux/, src/osx/ and
+    src/freebsd/ with a btop_collect.cpp. The build puts one of them on the
+    path. A directory's name alone does not say that: linux/ is also where
+    a program keeps kernel headers. Two directories side by side, named for
+    different systems and holding a file of the same name, do.
+    """
+	_SYSTEM_DIR.clear()
+	_BUILT_FOR[0] = want_os or host_os()
+	beside = {}
+	for rel in rels:
+		parts = rel.split(os.sep)
+		for i, part in enumerate(parts[:-1]):
+			system = SYSTEM_DIR_NAMES.get(part.lower())
+			if system:
+				beside.setdefault(os.sep.join(parts[:i]), {}).setdefault(
+				    (os.sep.join(parts[:i + 1]), system), set()).add(
+				    os.sep.join(parts[i + 1:]))
+	for dirs in beside.values():
+		alike = {k for k, mine in dirs.items()
+		         if any(k[1] != o[1] and mine & theirs
+		                for o, theirs in dirs.items())}
+		for d, system in alike:
+			_SYSTEM_DIR[d] = (system, {s for _d, s in alike})
+
+
+def directory_system(rel, want_os=None):
+	"""(directory, system) of a file in one of those directories, or None.
+
+    Only where the system built for has one of its own there: Android may
+    well be served by linux/, and then nothing here says so.
+    """
+	if not _SYSTEM_DIR:
+		return None
+	at = os.path.dirname(rel)
+	while at:
+		system, rivals = _SYSTEM_DIR.get(at, (None, ()))
+		if system and (want_os or host_os()) in rivals:
+			return at, system
+		at = os.path.dirname(at)
+	return None
+
+
+def named_for_this_system(rel):
+	"""Whether a file's name or its directory is the built-for system's."""
+	place = directory_system(rel, _BUILT_FOR[0])
+	name = filename_platform(rel)
+	return bool(place and place[1] == _BUILT_FOR[0]
+	            or name and name[:2] == ("os", _BUILT_FOR[0]))
 
 
 def filename_excludes(rel, ann, want_os=None, want_arch=None):
@@ -7298,6 +7382,10 @@ def filename_excludes(rel, ann, want_os=None, want_arch=None):
     """
 	if ann.items("os") or ann.items("arch"):
 		return None
+	place = directory_system(rel, want_os)
+	if place and place[1] != (want_os or host_os()):
+		return (f"in {place[0]}/, which is for {place[1]} only (building "
+		        f"for {want_os or host_os()}); @os overrides the directory")
 	got = filename_platform(rel)
 	if not got:
 		return None
@@ -8614,6 +8702,13 @@ class Project:
 		# first, and no assertion could tell the two apart.
 		if len(matches) > 1 and self.is_excluded:
 			matches = [m for m in matches if not self.is_excluded(m)]
+		# One system's copy among its rivals': htop's nine ProcessField.h.
+		if len(matches) > 1 and _SYSTEM_DIR:
+			_where = {m: directory_system(m, self.target_os)
+			          for m in matches}
+			_mine = [m for m, w in _where.items()
+			         if w and w[1] == self.target_os]
+			matches = _mine or [m for m, w in _where.items() if not w]
 		# An include that names a path can only be answered by a header
 		# whose own path ends with it: no -I makes `qtty/theme.h' what
 		# "qtkit/theme.h" finds. Basename ambiguity among the rest is no
@@ -8624,10 +8719,13 @@ class Project:
 		# archive' copy without that nested checkout built. Only where
 		# one or more fit; with none, the ambiguity stands as it was.
 		if len(matches) > 1 and "/" in inc_name:
+			# What it climbs is no part of any path: sway's
+			# "../include/config.h", which build/include has.
+			_tail = re.sub(r"^(?:\.\./)+", "", inc_name)
 			fits = [m for m in matches
-			        if m.endswith(inc_name)
-			        and (len(m) == len(inc_name)
-			             or m[len(m) - len(inc_name) - 1] in ("/", os.sep))]
+			        if m.endswith(_tail)
+			        and (len(m) == len(_tail)
+			             or m[len(m) - len(_tail) - 1] in ("/", os.sep))]
 			if fits:
 				matches = fits
 		# Of several that fit, the includer's own checkout's. Each project
@@ -11441,6 +11539,10 @@ def _build_file_define(name, root, blame):
 	)
 	# The root, then down to the file that wanted it: a build file beside
 	# the source is the nearer witness, and the root's is the likelier one.
+	if os.path.isfile(os.path.join(root, "config.status")):
+		# Configured, so a Makefile has the value that configure.ac says
+		# how to come by: pv's LOCALEDIR.
+		tests = sorted(tests, key=lambda t: "Makefile" not in t[0])
 	dirs, at = [""], ""
 	for part in os.path.dirname(blame or "").split("/"):
 		if part:
@@ -11488,17 +11590,23 @@ RE_FIXED_VALUE = re.compile(r'"[^"$@`\\\n]*"|[\w.+-]+')
 def configured_commands(root):
 	"""What the tree's configured build directories say they compile with.
 
-    Returns ({macro: {its definitions}}, {source} or None). meson writes
+    Returns ({macro: {its definitions}}, {source} or None, [header it
+    includes before every file]). meson writes
     compile_commands.json when it sets a directory up, and cmake where it is
     asked to; a flags.make holds cmake's macros and no sources. Each value
     is the one that build decided on, its directories filled in, so advice
     that would have left it to the reader can give it.
     """
-	defines, sources = {}, None
+	defines, sources, forced = {}, None, []
 
-	def take(words):
+	def take(words, at=root):
 		words = iter(words)
 		for w in words:
+			if w == "-include":
+				rel = os.path.relpath(os.path.join(at, next(words, "")), root)
+				if rel not in forced and not rel.startswith(".."):
+					forced.append(rel)
+				continue
 			w = next(words, "") if w == "-D" else \
 			    w[2:] if w.startswith("-D") else ""
 			if w:
@@ -11507,6 +11615,20 @@ def configured_commands(root):
 		dirs = configured_dirs(root, os.listdir(root))
 	except OSError:
 		dirs = {}
+	# autoconf's, in the tree itself or in a directory of its own: the
+	# HAVE_CONFIG_H that automake passes for every file.
+	for d in ("", *dirs):
+		try:
+			with open(os.path.join(root, d, "config.status"),
+			          errors="replace") as fh:
+				text = fh.read()
+			# Before autoconf 2.62 it is a line of sed: lynx's.
+			m = (re.search(r'^S\["DEFS"\]="([^"\\]*)"$', text, re.M)
+			     or re.search(r"^s(?P<by>[%,|])@DEFS@(?P=by)([^\\%,|\n]*)"
+			                  r"(?P=by)", text, re.M))
+			take(shlex.split(m.group(m.lastindex)) if m else ())
+		except (OSError, ValueError):
+			pass
 	for d in dirs:
 		at = os.path.join(root, d)
 		try:
@@ -11514,7 +11636,8 @@ def configured_commands(root):
 			          encoding="utf-8", errors="replace") as fh:
 				entries = json.load(fh)
 			for e in entries:
-				take(e.get("arguments") or shlex.split(e["command"]))
+				take(e.get("arguments") or shlex.split(e["command"]),
+				     e["directory"])
 				rel = os.path.relpath(os.path.realpath(os.path.join(
 				    e["directory"], e["file"])), os.path.realpath(root))
 				sources = (sources or set()) | {rel}
@@ -11526,11 +11649,49 @@ def configured_commands(root):
 			try:
 				with open(path, errors="replace") as fh:
 					for line in fh:
-						if re.match(r"(?:C|CXX)_DEFINES = ", line):
-							take(shlex.split(line.partition("=")[2]))
+						if re.match(r"(?:C|CXX)_(?:DEFINES|FLAGS) = ", line):
+							take(shlex.split(line.partition("=")[2]), at)
 			except (OSError, ValueError):
 				continue
-	return defines, sources
+	return defines, sources, forced
+
+
+def forced_header(root, blames, hdrs, given):
+	"""(header, place) the tree's own build includes before every file.
+
+    dash and ccache have no `#include "config.h"': their makefiles pass
+    `-include config.h', and without it a file fails on whatever config.h
+    would have said. Only one that is there, and none where a file is
+    included that way already."""
+	if "-include" in given:
+		return None
+	said = [h for h in configured_commands(root)[2]
+	        if os.path.isfile(os.path.join(root, h))]
+	if len(said) == 1:
+		return said[0], "as its configured directory says"
+	dirs = dict.fromkeys(["", *sorted({os.path.dirname(b) for b in blames})])
+	for d in dirs:
+		for f in ("Makefile", "Makefile.am", "GNUmakefile", "CMakeLists.txt",
+		          "meson.build"):
+			place = os.path.join(d, f)
+			try:
+				with open(os.path.join(root, place), errors="replace") as fh:
+					text = fh.read(4 << 20)
+			except OSError:
+				continue
+			for m in re.finditer(r"""^[^#\n]*?-include['",\s]+"""
+			                     r"""(?:[^\s'",]*/)?([\w.-]+\.h)\b""",
+			                     text, re.M):
+				name = m.group(1)
+				at = [h for h in hdrs if os.path.basename(h) == name]
+				for t in configured_dirs(root, os.listdir(root)):
+					h = os.path.join(t, name)
+					if os.path.isfile(os.path.join(root, h)):
+						at.append(h)
+				if len(set(at)) == 1:
+					line = text.count("\n", 0, m.end()) + 1
+					return at[0], f"{place}:{line}"
+	return None
 
 
 def _configured_define(name, defines):
@@ -11626,8 +11787,10 @@ def _fixed_define(name, place, line, root):
 			value = m.group(0) if m else ""
 		else:
 			# A shell reads this one, and takes a layer of quotes off.
+			# tmux's line goes on: `-DTMUX_VERSION='"$(VERSION)"' \'.
 			try:
-				words = shlex.split(rest, comments=False)
+				words = shlex.split(re.sub(r"\\\s*$", "", rest),
+				                    comments=False)
 			except ValueError:
 				return None
 			value = words[0] if words and not rest[:1].isspace() else ""
@@ -11866,7 +12029,21 @@ def _step_that_writes(place, name, root):
 		              "cmake --build build"))
 	if what != "meson.build" and what != "CMakeLists.txt" \
 	        and here("configure"):
-		return "" if here("config.status") else ": `./configure'"
+		if not here("config.status"):
+			return ": `./configure'"
+		# Configured, so the header is one a rule of the Makefile's
+		# makes: screen's osdef.h.
+		for d in dict.fromkeys((os.path.dirname(place), "")):
+			try:
+				with open(os.path.join(root, d, "Makefile"),
+				          errors="replace") as fh:
+					if re.search(r"^" + re.escape(base) + r"[ \t]*:(?!=)",
+					             fh.read(), re.M):
+						return (f": `make "
+						        f"{f'-C {shlex.quote(d)} ' if d else ''}{base}'")
+			except OSError:
+				continue
+		return ""
 	for f, mark, first, then in tools:
 		if here(f):
 			return f": `{then if here(os.path.join('build', mark)) else first}'"
@@ -13822,7 +13999,14 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 		# and foot stop at one after another, and each is a build.
 		_mine = {f[2:].partition("=")[0] for f in given
 		         if f.startswith("-D")}
-		_told, _built = configured_commands(root)
+		_told, _built, _ = configured_commands(root)
+		_forced = forced_header(
+		    root, {u.rel for h in groups.values() for u, _e in h},
+		    tree_headers, given)
+		if _forced:
+			note(f"this tree's own build includes {_forced[0]} before every "
+			     f"file ({_forced[1]}): [project] cflags = [\"-include\", "
+			     f"{json.dumps(_forced[0])}] in {CONF_FILE}")
 		# A file that build leaves out fails here for the reason it was
 		# left out: kanshi's ctl.c, where there is no libvarlink.
 		_left = sorted(r for r in {u.rel for h in groups.values()
@@ -14313,10 +14497,12 @@ def read_symbols(units, cfg, jobs):
 
 class Closure:
 	__slots__ = ("root", "link", "why", "external", "ambiguous", "modules",
-	             "crate_undefined")
+	             "crate_undefined", "over")
 
 	def __init__(self, root):
 		self.root      = root
+		# {unit rel: {rels}}: taken over those, by the system it names.
+		self.over      = {}
 		self.link      = [root]
 		self.why       = {}      # unit rel -> (symbol, needed-by rel)
 		self.external  = {}      # symbol -> [unit rels referencing it]
@@ -14588,6 +14774,17 @@ def close_over_symbols(root_unit, units, forced=(), forced_why=None,
 				continue
 
 			providers = strong_by_sym.get(sym, [])
+			if len(providers) > 1:
+				# Of several, the one that is named for the system built
+				# for: tmux's osdep-linux.c beside osdep-aix.c, whose
+				# system is not one fmake knows, and osdep-unknown.c;
+				# htop's linux/ beside unsupported/.
+				_ours = [p for p in providers
+				         if named_for_this_system(p.rel)]
+				if len(_ours) == 1:
+					cl.over.setdefault(_ours[0].rel, set()).update(
+					    p.rel for p in providers if p is not _ours[0])
+					providers = _ours
 			if len(providers) > 1:
 				cl.ambiguous.append((sym, [p.rel for p in providers]))
 				continue
@@ -19703,6 +19900,9 @@ def explain(t, cl, cfg, incflags, outdir, all_units, root, other_roots=(),
 		else:
 			sym, by = cl.why.get(u.rel, ("?", "?"))
 			why = sym if not by else f"<- {sym}  ({by})"
+			if u.rel in cl.over:
+				why += (f"; named for {_BUILT_FOR[0]}, so not "
+				        f"{', '.join(sorted(cl.over[u.rel]))}")
 			print(f"    {_col(u.rel, W-4)}{DIM(why)}")
 
 	# Other programs' roots are compiled but obviously not part of this one;
@@ -20293,6 +20493,9 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# source into the program -- code in the binary from an instruction in
 	# a file the build was told to skip. A malformed one in such a file
 	# failed the whole build, which is the same cause arriving louder.
+	note_system_dirs([r for r in srcs + hdrs
+	                  if not exclude_by_pattern(conf, r)], cfg.os)
+
 	def _left_out(rel):
 		if exclude_by_pattern(conf, rel):
 			return True
@@ -20331,6 +20534,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# there, and the code that goes with them would have been missing.
 	# What is taken may include another: config.h, then version.h.
 	configured, _dirs = [], configured_dirs(root, _pruned)
+	configured_srcs = []
 	while _dirs:
 		_more = [h for h in configured_headers(
 		    root, conf, cfg, {r: scans[r] for r in _compiled
@@ -20341,12 +20545,20 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			break
 		configured += _more
 		hdrs = sorted(hdrs + _more)
-		scan_all(_more)
+		# And the source that build wrote beside one, which is the other
+		# half of it: foot's srgb.h declares two tables and srgb.c has them.
+		_with = [c for h in _more for e in sorted(SRC_EXTS)
+		         for c in [os.path.splitext(h)[0] + e]
+		         if c not in srcs and os.path.isfile(os.path.join(root, c))]
+		srcs = sorted(srcs + _with)
+		configured_srcs += _with
+		scan_all(_more + _with)
 	if configured:
 		_by = _dirs[configured[0].split(os.sep)[0]]
-		info(f"{', '.join(sorted(configured)[:3])}"
-		     f"{f' and {len(configured) - 3} more' if len(configured) > 3 else ''}"
-		     f" used as {_by} wrote {'it' if len(configured) == 1 else 'them'}"
+		_used = sorted(configured + configured_srcs)
+		info(f"{', '.join(_used[:3])}"
+		     f"{f' and {len(_used) - 3} more' if len(_used) > 3 else ''}"
+		     f" used as {_by} wrote {'it' if len(_used) == 1 else 'them'}"
 		     f"; run {_by} again where that is out of date")
 	if not args.dry_run:
 		prune_generated(root, GRAMMAR_DIR,
@@ -20378,6 +20590,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# has already been printed.
 		srcs = [r for r in srcs if os.path.dirname(r) not in ignored_dirs]
 		hdrs += [h for h in configured if h not in hdrs]
+		srcs += [r for r in configured_srcs if r not in srcs]
 		for rel in generated:
 			ext = os.path.splitext(rel)[1]
 			if ext in SRC_EXTS and rel not in srcs:
@@ -20543,7 +20756,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	if by_name:
 		n = len(by_name)
 		info(f"{n} source{'' if n == 1 else 's'} named for another platform "
-		     f"({', '.join(os.path.basename(r) for r in sorted(by_name)[:3])}"
+		     f"({', '.join(r if directory_system(r, cfg.os) else os.path.basename(r) for r in sorted(by_name)[:3])}"
 		     f"{', ...' if n > 3 else ''}) not built for "
 		     f"{cfg.os}/{cfg.arch}")
 

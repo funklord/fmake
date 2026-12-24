@@ -226,6 +226,12 @@ anything else: `_win32` yes, `_win` no, because that could be a window;
 `_posix` and `_unix` never, because a family is not a platform. `@os` and
 `@arch` override the name in both directions.
 
+**A directory for each system is read the same way**: `linux/`, `darwin/` and
+`freebsd/` side by side, with a file of the same name in two of them, are one
+choice, and the one for the system built for is used. And where several files
+define a name and one is named for that system, that one is linked, which
+`--explain` says.
+
 **A directory git is told to ignore holds no source.** A `build/` from
 another kit is compilable source to a tool that discovers sources by walking
 a tree, and to nobody else: fmake found the fifty moc outputs under hydra's

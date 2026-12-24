@@ -49841,7 +49841,10 @@ def a_platform_after_a_hyphen_is_a_platform(t):
 	assembly, whose names put the toolchain after the system. Taken for
 	portable, each defined the name a second time."""
 	t.write("a.c", "int get_name(void); int fast(void); int dis(void);\n"
-	        "int main(void) { return get_name() + fast() + dis(); }\n")
+	        "int list(void);\nint main(void) { return get_name() + fast() + "
+	        "dis() + list(); }\n")
+	# irssi and tmux: windows on a screen.
+	t.write("list-windows.c", "int list(void) { return 0; }\n")
 	# Not an arch: binutils' disassembler for one is built on any.
 	t.write("aarch64-dis.c", "int dis(void) { return 0; }\n")
 	t.write("osdep-linux.c", "int get_name(void) { return 0; }\n")
@@ -50972,6 +50975,25 @@ def a_header_a_configured_build_directory_holds_is_used(t):
 	check(r.returncode == 0 and "-Ibuild" in r.stdout,
 	      f"the ejected build does not look there: {r.stdout}{r.stderr}")
 
+	# sway's way of asking for it, from a directory beside.
+	t.write("client/way.c", '#include "../include/made.h"\n'
+	        "int way(void){ return MADE; }\n")
+	t.write("build/include/made.h", "#define MADE 5\n")
+	t.write("other/made.h", "#define OTHER 1\n")
+	t.write("third/made.h", "#define THIRD 1\n")
+	r = t.fmake("--force-link", "client/way.c")
+	check(r.returncode == 0 and "build/include/made.h" in r.stdout + r.stderr,
+	      f"a header asked for from beside: {r.stdout}{r.stderr}")
+	for d in ("client", "other", "third"):
+		shutil.rmtree(os.path.join(t.dir, d))
+
+	# foot's srgb.h and srgb.c, both written by its build.
+	t.write("build/config.h", "extern const char word[];\n#define WORD word\n")
+	t.write("build/config.c", 'const char word[] = "from a source";\n')
+	rc, out = said()
+	check(rc == 0 and t.run("prog").stdout == "from a source\n",
+	      f"the source beside the header is not taken: {out}")
+
 	t.write(".build/CMakeCache.txt", "")
 	t.write(".build/config.h", '#define WORD "three"\n')
 	rc, out = said()
@@ -51011,6 +51033,9 @@ def the_command_that_writes_a_missing_header_is_named(t):
 	"""Section 722: `run that step first' left the step to be looked up."""
 	t.write("main.c", '#include "made.h"\nint main(void){ return MADE; }\n')
 	for files, step in (
+	        ({"made.h.in": "", "configure": "#!/bin/sh\n",
+	          "config.status": "", "Makefile": "made.h: made.sh\n"},
+	         "make made.h"),
 	        ({"CMakeLists.txt": "configure_file(made.h.in made.h)\n"},
 	         "cmake -B build"),
 	        ({"made.h.in": "", "configure": "#!/bin/sh\n"}, "./configure"),
@@ -51089,10 +51114,19 @@ def a_define_a_configured_build_spells_out_is_given(t):
 	        "int main(void){ return puts(DATA_DIR) < 0; }\n")
 	t.write("Makefile", "prefix = /opt\ndatadir = ${prefix}/share\n"
 	        "pkgdatadir = $(datadir)/p\nloop = $(loop)x\n"
-	        'CPPFLAGS = -DDATA_DIR=\\"$(pkgdatadir)\\"\n')
+	        "CPPFLAGS = -DDATA_DIR='\"$(pkgdatadir)\"' \\\n\t-Ix\n")
 	r = t.fmake()
 	check("""'DATA_DIR="/opt/share/p"'""" in r.stdout + r.stderr,
 	      f"variables in variables are not filled in: {r.stdout}{r.stderr}")
+	# pv's configure.ac says how to come by it, and the Makefile has it.
+	t.write("configure.ac", 'CPPFLAGS="$CPPFLAGS -DDATA_DIR=\\\\\\"\\$(x)\\\\\\""\n')
+	t.write("config.status", "")
+	r = t.fmake()
+	check("""'DATA_DIR="/opt/share/p"'""" in r.stdout + r.stderr,
+	      f"configure.ac is read before the Makefile it made: "
+	      f"{r.stdout}{r.stderr}")
+	for f in ("configure.ac", "config.status"):
+		os.unlink(os.path.join(t.dir, f))
 	os.unlink(os.path.join(t.dir, "Makefile"))
 	t.write("CMakeLists.txt",
 	        'add_definitions(-DDATA_DIR="${CMAKE_INSTALL_PREFIX}/share")\n')
@@ -51102,6 +51136,137 @@ def a_define_a_configured_build_spells_out_is_given(t):
 	r = t.fmake()
 	check("""'DATA_DIR="/usr/local/share"'""" in r.stdout + r.stderr,
 	      f"cmake's own value is not given: {r.stdout}{r.stderr}")
+
+
+@case
+def a_directory_for_each_system_is_one_choice(t):
+	"""Section 723. htop has a Platform.c and a ProcessField.h in each of
+	linux/, darwin/, freebsd/ and five more, and was told that nine files
+	could be the header. Side by side and alike, they are one per system.
+	The controls: linux/ with no rival is a directory like another, and so
+	are rivals that hold nothing alike; @os wins; and another system's
+	build takes its own."""
+	t.write("main.c", '#include "field.h"\nint platform(void);\n'
+	        "int main(void){ return platform() - FIELD; }\n"
+	        "/** @target prog */\n")
+	for n, d in enumerate(("linux", "darwin", "freebsd"), 1):
+		t.write(f"{d}/field.h", f"#define FIELD {n}\n")
+		t.write(f"{d}/platform.c", '#include "field.h"\n'
+		        f"int platform(void){{ return {n}; }}\n")
+	t.write("darwin/extra.c", "#include <mach/no_such.h>\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and t.run("prog").returncode == 0,
+	      f"the system's own directory is not taken: {out}")
+	check("3 sources named for another platform (darwin/extra.c" in out,
+	      f"what was left out is not said: {out}")
+
+	t.write("fmake.toml", '[toolchain]\nos = "freebsd"\n')
+	r = t.fmake("-n", "--explain")
+	out = r.stdout + r.stderr
+	check("in linux/, which is for linux only" in out
+	      and "-Ifreebsd" in out and "-Ilinux" not in out,
+	      f"another system's build: {out}")
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+
+	u = Tree("systems-control")
+	try:
+		u.write("main.c", "int a(void); int b(void);\n"
+		        "int main(void){ return a() + b(); }\n/** @target prog */\n")
+		u.write("linux/a.c", "int a(void){ return 0; }\n")
+		u.write("darwin/b.c", "int b(void){ return 0; }\n")
+		r = u.fmake()
+		check(r.returncode == 0, f"directories that hold nothing alike were "
+		      f"taken for rivals: {r.stdout}{r.stderr}")
+		u.write("darwin/a.c", "/** @os any */\nint c(void){ return 0; }\n")
+		u.write("darwin/b.c", "/** @os any */\nint b(void){ return 0; }\n")
+		r = u.fmake()
+		check(r.returncode == 0, f"@os does not win over the directory: "
+		      f"{r.stdout}{r.stderr}")
+	finally:
+		u.cleanup()
+
+
+@case
+def what_configure_passes_for_every_file_is_said(t):
+	"""Section 723. lynx is configured and every file of it stops, since its
+	build passes HAVE_CONFIG_H and nothing said so where the error does not
+	name what config.h has. dash's passes `-include config.h' instead."""
+	src = "#ifdef HAVE_CONFIG_H\n#include <config.h>\n#endif\n"
+	body = "#ifndef READY\n#error not ready\n#endif\n" \
+	       "int main(void){ return 0; }\n"
+	t.write("src/main.c", src + body)
+	t.write("config.h", "#define READY 1\n")
+	r = t.fmake()
+	check("HAVE_CONFIG_H" not in r.stdout + r.stderr,
+	      f"the control: nothing was configured: {r.stdout}{r.stderr}")
+	t.write("config.status", 'S["LIBS"]=""\nS["DEFS"]="-DHAVE_CONFIG_H"\n')
+	r = t.fmake()
+	line = "defines = ['HAVE_CONFIG_H']"
+	check(line in r.stdout + r.stderr,
+	      f"what configure passes is not said: {r.stdout}{r.stderr}")
+	# As autoconf wrote it before 2.62, which lynx still ships.
+	t.write("config.status", "s%@LIBS@%%g\ns%@DEFS@%-DHAVE_CONFIG_H%g\n")
+	r = t.fmake()
+	check(line in r.stdout + r.stderr,
+	      f"what configure passes is not said: {r.stdout}{r.stderr}")
+	t.write("fmake.toml", f"[project]\n{line}\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"and it does not help: {r.stdout}{r.stderr}")
+
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	os.unlink(os.path.join(t.dir, "config.status"))
+	t.write("src/main.c", body)
+	t.write("src/Makefile.am",
+	        "AM_CPPFLAGS = -include $(top_builddir)/config.h\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	line = 'cflags = ["-include", "config.h"]'
+	check(line in out and "src/Makefile.am:1" in out,
+	      f"the forced include is not said: {out}")
+	t.write("fmake.toml", f"[project]\n{line}\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"and it does not help: {r.stdout}{r.stderr}")
+
+	# ccache's is in its CMake modules, and cmake writes down what came of it.
+	os.unlink(os.path.join(t.dir, "fmake.toml"))
+	os.unlink(os.path.join(t.dir, "src/Makefile.am"))
+	os.rename(os.path.join(t.dir, "config.h"), os.path.join(t.dir, "c.h"))
+	t.write("build/CMakeCache.txt", "")
+	t.write("build/config.h", "#define READY 1\n")
+	t.write("build/CMakeFiles/p.dir/flags.make", "CXX_FLAGS = -O2 -include "
+	        + os.path.join(t.dir, "build/config.h") + "\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	line = 'cflags = ["-include", "build/config.h"]'
+	check(line in out, f"cmake's forced include is not said: {out}")
+	t.write("fmake.toml", f"[project]\n{line}\n")
+	r = t.fmake()
+	check(r.returncode == 0, f"and it does not help: {r.stdout}{r.stderr}")
+
+
+@case
+def of_several_the_one_named_for_this_system_is_linked(t):
+	"""Section 723. tmux has osdep-linux.c beside osdep-aix.c, for a system
+	fmake does not know, and osdep-unknown.c; htop has linux/ beside
+	unsupported/. Asked which of five belongs, a person says the one that
+	names this machine. The control: with none that does, it still asks."""
+	t.write("main.c", "int event(void);\nint main(void){ return event(); }\n"
+	        "/** @target prog */\n")
+	for n, name in enumerate(("linux", "aix", "unknown")):
+		t.write(f"osdep-{name}.c", f"int event(void){{ return {n}; }}\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and t.run("prog").returncode == 0,
+	      f"the file named for this system was not chosen: {out}")
+	r = t.fmake("--explain")
+	check("named for linux, so not osdep-aix.c, osdep-unknown.c" in r.stdout,
+	      f"--explain does not say what was chosen over what: {r.stdout}")
+	os.unlink(os.path.join(t.dir, "osdep-linux.c"))
+	r = t.fmake()
+	check(r.returncode != 0 and "more than one file" in r.stdout + r.stderr,
+	      f"nothing names this system and one was chosen: "
+	      f"{r.stdout}{r.stderr}")
 
 
 # ---------------------------------------------------------------------------

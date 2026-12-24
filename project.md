@@ -772,6 +772,7 @@ that had been green about nothing for five commits ·
 [720. bison and flex, where a source asks](#720-bison-and-flex-where-a-source-asks)
 [721. Libraries, and trees of many programs](#721-libraries-and-trees-of-many-programs)
 [722. A tree its own build has configured](#722-a-tree-its-own-build-has-configured)
+[723. One directory, or one file, for each system](#723-one-directory-or-one-file-for-each-system)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52442,7 +52443,7 @@ builds of both. Eleven faults, most of them one name read two ways.
   `osdep-darwin.c` were portable to fmake, which split a name at underscores
   only. An OS and not an architecture: binutils' `aarch64-dis.c` is about
   that one and built on any. So was BLAKE3's `_windows_gnu.S`, with the toolchain after the
-  system. Each defined a second copy of what the right file has.
+  system. `windows` itself is read after an underscore only (section 723). Each defined a second copy of what the right file has.
 - **Another system's `config.h`.** vbindiff has a template at its root and
   a `win32/config.h` written by hand, which was the only one of that name.
   Such a copy is declined where the tree has a template of its own for the
@@ -52691,3 +52692,48 @@ Cases `a_header_a_configured_build_directory_holds_is_used`,
 `a_configured_build_answers_what_it_decided` and
 `a_define_a_configured_build_spells_out_is_given`.
 `tool/archive_sweep.py --configured` is the way these were tried.
+
+## 723. One directory, or one file, for each system
+
+Autotools programs tried the way of section 722, each message followed by a
+script, for up to six builds.
+
+**A directory for each system.** htop has a `Platform.c` and a
+`ProcessField.h` in each of `linux/`, `darwin/`, `freebsd/` and five more, and
+btop a `btop_collect.cpp`; fmake said that nine files could be the header. A
+directory's name alone proves nothing, as `linux/` is also where kernel headers
+are kept. Directories side by side, named for different systems and holding a
+file of the same name, are one for each. Only the one of the system built for is used, its header
+is the answer to an include that several fit, and `@os` in a file overrides
+it. Where the system built for has none of its own, nothing is left out:
+Android may be served by `linux/`.
+
+**Of several files that define a name, the one named for this system.** tmux
+has an `osdep-aix.c` and an `osdep-unknown.c` beside `osdep-linux.c`, and htop
+an `unsupported/`. No list of systems is complete, and it need not be: one of
+them names the system built for. `--explain` says what it was taken over. With none
+or two, the question is asked as before.
+
+**`windows` after a hyphen is no platform.** Section 718 made it one, and
+1.01-019 left irssi's `fe-windows.c` and tmux's `cmd-list-windows.c` out of
+their programs, which are about windows on a screen. `win32` still is.
+
+**What configure passes for every file.** `config.status` records it, and
+`HAVE_CONFIG_H` is said from there, also where the errors name nothing that
+config.h has: all of lynx stopped on `<sys/filio.h>`. dash and ccache pass
+`-include config.h`, which is said as the `cflags` that do the same.
+
+A source that the configured build wrote beside a header taken from there is
+taken with it (foot's `srgb.c`), and a header may be asked for by a path that
+climbs, sway's `../include/config.h`. In a configured tree a macro's value is
+read from the Makefile before configure.ac (pv's `LOCALEDIR`). A make line that goes on to the next has its
+macro's value read. A template in a configured tree names the make rule.
+
+Noted, not done: a name that a header defines only under a macro the Makefile
+passes (entr's `INOTIFY_MAX_USER_WATCHES`, under `_LINUX_PORT`) is reported as
+undeclared, with no word of the macro.
+
+Cases `a_directory_for_each_system_is_one_choice`,
+`of_several_the_one_named_for_this_system_is_linked` and
+`what_configure_passes_for_every_file_is_said`, and more in those of sections
+718 and 722.
