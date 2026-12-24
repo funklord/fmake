@@ -780,6 +780,7 @@ that had been green about nothing for five commits ·
 [728. A submodule somebody moved](#728-a-submodule-somebody-moved)
 [729. Files for another system, by a set of names](#729-files-for-another-system-by-a-set-of-names)
 [730. A name that a macro makes](#730-a-name-that-a-macro-makes)
+[731. The copy of gettext in intl/](#731-the-copy-of-gettext-in-intl)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52929,3 +52930,17 @@ A wrong guess costs a compile, as with any file that is tried for a symbol, and
 the object says what it defines. sox builds with its configure step run.
 
 Case `a_name_a_macro_makes_leads_to_the_file_that_uses_it`.
+
+## 731. The copy of gettext in intl/
+
+A package made with `AM_GNU_GETTEXT` could bring gettext's functions along, in
+`intl/`, for a system that has none. configure builds them only there.
+vorbis-tools has such a copy, and `bindtextdomain` in it was found for a program
+that calls it, so six programs were linked with half of gettext in place of the
+C library's, and did not link.
+
+`intl/` at the top of the tree, with gettext's files in it, is left out where
+the toolchain has a `libintl.h` of its own, and that is said. A `config.status`
+with `USE_INCLUDED_LIBINTL` at `yes` keeps it in.
+
+Case `a_bundled_gettext_is_left_to_the_system_that_has_one`.

@@ -51582,6 +51582,31 @@ def a_name_a_macro_makes_leads_to_the_file_that_uses_it(t):
 	      and "two.c" not in compiled(r), f"{r.stdout}{r.stderr}")
 
 
+@case
+def a_bundled_gettext_is_left_to_the_system_that_has_one(t):
+	"""Section 731. vorbis-tools' programs were linked with the half of
+	intl/ that compiled, in place of libc's. The control: configure was told
+	to build the copy, and says so in config.status."""
+	if not os.path.exists("/usr/include/libintl.h"):
+		raise Skip("no libintl.h here, so the copy is what is meant")
+	t.write("main.c", "char *textdomain(const char *);\n"
+	        "int main(void){ return textdomain(\"x\")[0] == '!'; }\n"
+	        "/** @target prog */\n")
+	t.write("intl/textdomain.c",
+	        "char *textdomain(const char *d){ return \"!\"; }\n")
+	for name in ("loadmsgcat.c", "dcigettext.c"):
+		t.write(f"intl/{name}", '#include "gettextP.h"\nint broken = ;\n')
+	t.write("intl/gettextP.h", "\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 0
+	      and "intl is left out" in r.stdout + r.stderr,
+	      f"{r.stdout}{r.stderr}")
+	t.write("config.status", 'S["USE_INCLUDED_LIBINTL"]="yes"\n')
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 1,
+	      f"the copy was asked for: {r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):

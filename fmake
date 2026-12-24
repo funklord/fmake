@@ -16547,6 +16547,28 @@ def default_include_dirs(cfg):
 	        or read([cfg.cc, *cask]))
 
 
+def bundled_gettext(root, cfg):
+	"""Whether intl/ is the copy of gettext that a package brings along.
+
+    AM_GNU_GETTEXT puts it at the top of the tree, under that name, and
+    configure builds it only where the system has no libintl.h, or where it
+    is told to, which config.status then says (section 731).
+    """
+	held = [os.path.join(root, "intl", n)
+	        for n in ("loadmsgcat.c", "dcigettext.c", "gettextP.h")]
+	if not all(os.path.isfile(p) for p in held):
+		return False
+	try:
+		with open(os.path.join(root, "config.status"),
+		          errors="replace") as fh:
+			if re.search(r'S\["USE_INCLUDED_LIBINTL"\]="yes"', fh.read()):
+				return False
+	except OSError:
+		pass
+	return any(os.path.isfile(os.path.join(d, "libintl.h"))
+	           for d in cfg.sysincdirs)
+
+
 def toolchain_owns_header(cfg, inc_name):
 	"""Whether the compiler resolves `inc_name' with no help from the tree.
 
@@ -20648,6 +20670,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	_dups = duplicate_checkouts(root, lambda p: exclude_by_pattern(conf, p))
 	_theirs = {p for p in _dups if exclude_by_pattern(conf, p)}
 	conf.implied_exclude = _dups
+	if not exclude_by_pattern(conf, "intl/loadmsgcat.c") \
+	   and bundled_gettext(root, cfg):
+		_dups["intl"] = ("gettext's own functions, for a system that has "
+		                 "none, and this one has them")
 	if not _bootstrapping:
 		_head, _rest = capped(sorted(
 		    (p, w) for p, w in _dups.items()
