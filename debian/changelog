@@ -1,3 +1,14 @@
+fmake (1.01-024) unstable; urgency=medium
+
+  * A form edited after CMake had built in build/ is in the program again:
+    CMake's ui_*.h was used in place of running uic.
+  * A header or parser that another build left beside the sources is said
+    to be older than the form, grammar or .proto it was made from.
+  * @desktop and @metainfo take a .in template and merge the translations
+    of po/ into it.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 10:05:09 +0100
+
 fmake (1.01-023) unstable; urgency=medium
 
   * --install, and an ejected build's, carry a program's translations and
