@@ -783,6 +783,7 @@ that had been green about nothing for five commits ·
 [731. The copy of gettext in intl/](#731-the-copy-of-gettext-in-intl)
 [732. A D-Bus adaptor from its XML](#732-a-d-bus-adaptor-from-its-xml)
 [733. The moc output of the header that was read](#733-the-moc-output-of-the-header-that-was-read)
+[734. The translations and settings a program opens](#734-the-translations-and-settings-a-program-opens)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52539,8 +52540,8 @@ sections 695 and 707 again, files a source names and a generator writes.
   function that a flex or bison file defines is not "defined nowhere".
 
 Not inferred: gdbus-codegen, since the name of its output, the prefix and
-the namespace are all the build's to choose, and GSettings schemas, which
-are installed and not compiled in.
+the namespace are all the build's to choose. GSettings schemas are installed
+and not compiled in, and are section 734's.
 
 Cases `of_packages_sharing_a_directory_the_headers_own_is_used`,
 `of_two_majors_the_one_the_tree_asks_for_is_used`,
@@ -52985,3 +52986,48 @@ The stanza offered for such a tree listed the other program's moc output. It
 lists none now: a declared target is given its own.
 
 Case `the_moc_output_of_the_header_that_was_read_is_linked`.
+
+## 734. The translations and settings a program opens
+
+The second gap of section 732's walk: every one of seven GTK programs from
+Debian's archive has a `po/`, and `--install` left it behind. The program then
+speaks English only. A settings schema left behind is worse, as
+`g_settings_new` stops a program whose schema is not installed.
+
+Section 228 has furniture declared, and that stands. The line is who names the
+file. A desktop entry is found by the desktop and says nothing in the source.
+These two are opened by the program, under a name its source gives, as a
+`.gresource` is: `bindtextdomain (GETTEXT_PACKAGE, ...)` and
+`g_settings_new ("org.demo.greet")`. So nothing has to be declared, and
+`[project] exclude` keeps one out.
+
+- **The domain** is a string or a macro, followed through what the build passes
+  and the tree's `#define`s, so config.h counts. Two values for one macro are no
+  answer.
+- **The languages** are those of `po/LINGUAS`, or `ALL_LINGUAS` in configure.ac
+  before that: galculator has 42 `.po` files and ships 26. Where a tree keeps
+  several domains, each is in the directory called after it or holding its
+  `.pot`.
+- **msgfmt runs for `--install` and `--eject` only.** A program in its build tree
+  never finds a catalogue, and a plain build stays as short as it was. A
+  release's own `.gmo` serves where msgfmt is missing.
+- **A schema** goes with a program that calls `g_settings_*`, where its id is
+  written out in the tree, or extends one that is, as mousepad's plugins' does.
+  GSettings reads one compiled file and never the `.xml`, so
+  glib-compile-schemas is run after an install and after an uninstall, in the
+  ejected builds too. Not into a staging directory: a package's own installation
+  does that.
+
+Checked against the programs' own builds, `make install` or meson's beside
+`fmake --install`, comparing the names of the `.mo` and schema files: the same in
+galculator, gigolo, gmrun, l3afpad, mousepad, ristretto, thunar-archive-plugin,
+viewnior, xarchiver, xfburn and xfce4-taskmanager. That found `ALL_LINGUAS`, the
+plugins' schema, and `xfce_textdomain`, which takes the domain where the others
+do.
+
+Not done: Qt's `.qm` files installed beside a program, since the directory is put
+together at run time; and `.desktop.in` or `.gschema.xml.in`, which a build fills
+in.
+
+Cases `an_install_carries_the_translations_and_schema_a_program_opens` and
+`the_languages_are_those_the_tree_ships`.

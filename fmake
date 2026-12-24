@@ -106,6 +106,7 @@ none of it.
 import argparse
 import errno
 import concurrent.futures
+import contextlib
 import copy
 import datetime
 import email.utils
@@ -2249,7 +2250,7 @@ CONF_SCHEMA = {
         "prefix": S, "bindir": S, "libdir": S, "includedir": S,
         "mandir": S, "applicationsdir": S, "icondir": S, "metainfodir": S,
         "dbusdir": S, "udevdir": S, "datadir": S, "completiondir": S,
-        "polkitdir": S,
+        "polkitdir": S, "localedir": S, "schemadir": S,
         "unitdir": S, "sysvinitdir": S, "openrcdir": S, "procddir": S,
     },
 	# A service: the files that start it under each init, and what a
@@ -4921,6 +4922,158 @@ def translation_rules(root, conf, declared):
 	            "command": f"{shlex.quote(lrelease)} -silent $in -qm $out",
 	            "description": f"{q} from {t}", "inferred": True}
 	        for q, t in dict.fromkeys(want)}
+
+
+LOCALE_DIR = os.path.join(STATE_DIR, "locale")
+RE_TEXT_DOMAIN = re.compile(
+    r'\b\w*textdomain\w*\s*\(\s*("[^"\\\n]+"|[A-Za-z_]\w*)\s*[,)]')
+RE_PO_NAME = re.compile(r"([a-z]{2,3}(?:_[A-Z]{2})?(?:@\w+)?)\.po")
+RE_ALL_LINGUAS = r'(?ms).*?^[ \t]*ALL_LINGUAS=["\']?([^"\')]*)'
+RE_SCHEMA_ID = re.compile(r'<schema\b[^>]*\bid\s*=\s*["\']([^"\']+)')
+# What a linked file opens by name once it runs, and so what an install has
+# to carry: (the files that open it, source, install directory, name).
+_OPENED = []
+
+
+def _text_macro(name, given, texts):
+	"""The string a macro stands for, or None: from what the build passes,
+	or else from the tree's `#define's where they agree. A macro that names
+	another is followed; `seen' ends one that comes round to itself."""
+	seen = set()
+	while name not in seen:
+		seen.add(name)
+		said = given.get(name)
+		if said is None:
+			found = {m[1] for text in texts for m in re.finditer(
+			    rf'^[ \t]*#[ \t]*define[ \t]+{re.escape(name)}[ \t]+'
+			    r'("[^"\\\n]+"|[A-Za-z_]\w*)', text, re.M)}
+			if len(found) != 1:
+				return None
+			said, = found
+		if said.startswith('"'):
+			return said.strip('"')
+		name = said
+	return None
+
+
+def _catalogues(root, conf, domains):
+	"""{domain: {language: .po}} for the domains this tree holds the text of.
+
+    The directory is the one that is there. Of several, it is the one called
+    after the domain or holding its .pot, which is how a tree with two
+    programs keeps them, and then the po/ at the root. LINGUAS, or in an
+    older tree ALL_LINGUAS in configure.ac, is the list where there is one:
+    a .po it leaves out is one its maintainers do not ship.
+    """
+	dirs = {}
+	for path in find_ext(root, ".po"):
+		m = RE_PO_NAME.fullmatch(os.path.basename(path))
+		if m and not exclude_by_pattern(conf, path):
+			dirs.setdefault(os.path.dirname(path), {})[m[1]] = path
+	out = {}
+	for domain in domains:
+		at = [d for d in dirs if os.path.basename(d) == domain
+		      or os.path.isfile(os.path.join(root, d, domain + ".pot"))]
+		if not at and len(domains) == 1:
+			at = list(dirs) if len(dirs) == 1 else \
+			     [d for d in dirs if d == "po"]
+		if len(at) != 1:
+			continue
+		listed = None
+		for place, how in ((os.path.join(at[0], "LINGUAS"), r"(?s)(.*)"),
+		                   ("configure.ac", RE_ALL_LINGUAS),
+		                   ("configure.in", RE_ALL_LINGUAS)):
+			with contextlib.suppress(OSError):
+				with open(os.path.join(root, place), errors="replace") as fh:
+					m = re.match(how, re.sub(r"(?m)#.*$", "", fh.read()))
+				if m:
+					listed = m[1].replace("\\\n", " ").split()
+					break
+		out[domain] = {l: p for l, p in dirs[at[0]].items()
+		               if listed is None or l in listed}
+	return out
+
+
+def opened_by_name(root, conf, srcs, hdrs, writing):
+	"""Rules for the catalogues, and `_OPENED' for the install plan.
+
+    `bindtextdomain("xarchiver", ...)' opens xarchiver.mo in each language's
+    directory, which the build makes from po/de.po, and `g_settings_new' of
+    an id stops the program where no schema of that id is installed. Both
+    names are in the source, so an install carries the files with nothing
+    declared, as a .gresource is linked in (section 734). A desktop entry is
+    not opened by the program and stays declared.
+
+    `writing' is whether anything is to be written: a plain build has no use
+    for a catalogue, which is only ever looked for where it is installed.
+    """
+	_OPENED.clear()
+	schemas = {}
+	for path in find_ext(root, ".xml"):
+		if path.endswith(".gschema.xml") and not exclude_by_pattern(conf, path):
+			with contextlib.suppress(OSError):
+				with open(os.path.join(root, path), errors="replace") as fh:
+					schemas[path] = RE_SCHEMA_ID.findall(fh.read())
+	has_po = bool(find_ext(root, ".po"))
+	if not schemas and not has_po:
+		return {}
+	texts = {}
+	for rel in [*srcs, *hdrs]:
+		with contextlib.suppress(OSError):
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				texts[rel] = fh.read()
+
+	settings = {rel for rel in srcs if "g_settings_" in texts.get(rel, "")
+	            or "Gio::Settings" in texts.get(rel, "")}
+	# An id is often built at run time from one that is written out, as
+	# mousepad's plugins' are, so what extends a named one goes along.
+	named = {i for ids in schemas.values() for i in ids
+	         if any(f'"{i}"' in t for t in texts.values())}
+	for path, ids in sorted(schemas.items()):
+		if settings and any(i == n or i.startswith(n + ".")
+		                    for i in ids for n in named):
+			_OPENED.append((settings, path, "schemadir",
+			                os.path.basename(path)))
+	if not has_po:
+		return {}
+
+	given = {}
+	for d in [*conf.project.get("defines", []), *conf.project.get("define", []),
+	          *(d for sec in (conf.data.get("target") or {}).values()
+	            for d in [*sec.get("defines", []), *sec.get("define", [])])]:
+		name, eq, value = d.partition("=")
+		if eq:
+			given.setdefault(name, value)
+	callers = {}
+	for rel in srcs:
+		for arg in RE_TEXT_DOMAIN.findall(texts.get(rel, "")):
+			domain = arg.strip('"') if arg.startswith('"') else \
+			         _text_macro(arg, given, texts.values())
+			if domain and re.fullmatch(r"[\w.+-]+", domain):
+				callers.setdefault(domain, set()).add(rel)
+	rules, bare = {}, []
+	msgfmt = shutil.which("msgfmt")
+	for domain, held in sorted(_catalogues(root, conf, callers).items()):
+		for lang, po in sorted(held.items()):
+			mo = os.path.join(lang, "LC_MESSAGES", domain + ".mo")
+			ready = po[:-len(".po")] + ".gmo"
+			if msgfmt:
+				source = os.path.join(LOCALE_DIR, mo)
+				rules[f"locale {mo}"] = {
+				    "inputs": [po], "outputs": [source],
+				    "command": "msgfmt -o $out $in",
+				    "description": f"{mo} from {po}", "inferred": True}
+			elif os.path.isfile(os.path.join(root, ready)):
+				source = ready      # a release's own, as `make dist' puts it
+			else:
+				bare.append(po)
+				continue
+			_OPENED.append((callers[domain], source, "localedir", mo))
+	if bare and writing:
+		warn(f"{len(bare)} translation(s), {bare[0]} among them, are left "
+		     f"out: gettext's msgfmt makes the file a program reads, and it "
+		     f"is not installed")
+	return rules if writing else {}
 
 
 def all_generate_rules(root, conf, srcs=None, scans=None):
@@ -21027,6 +21180,18 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		     f"{f' and {len(_used) - 3} more' if len(_used) > 3 else ''}"
 		     f" used as {_by} wrote {'it' if len(_used) == 1 else 'them'}"
 		     f"; run {_by} again where that is out of date")
+	# Only for a run that reads the install plan: a build has no use for it,
+	# and the walk is a cost of every build that has nothing to do.
+	_said = {}
+	if args.install or args.eject or args.explain:
+		_said = opened_by_name(
+		    root, conf, [r for r in _compiled + configured_srcs
+		                 if not r.startswith(STATE_DIR + os.sep)], hdrs,
+		    bool(args.install or args.eject))
+	conf.inferred_rules.update(_said)
+	if _said and not args.dry_run:
+		prune_generated(root, LOCALE_DIR,
+		                [o for r in _said.values() for o in r["outputs"]])
 	if not args.dry_run:
 		prune_generated(root, GRAMMAR_DIR,
 		                [o for r in conf.inferred_rules.values()
@@ -27387,7 +27552,7 @@ def _sub_stamp(path):
 # something an ejected build depends on.
 EJECT_GENDIRS = ((MOC_DIR, "moc"), (UI_DIR, "ui"), (QRC_DIR, "qrc"),
                  (SITU_DIR, "situ"), (PROTOCOL_DIR, "protocol"),
-                 (DBUS_DIR, "dbus"),
+                 (DBUS_DIR, "dbus"), (LOCALE_DIR, "locale"),
                  (PROTOBUF_DIR, "protobuf"), (GLIB_DIR, "glib"),
                  (DEFAULT_DIR, "default"), (GRAMMAR_DIR, "grammar"))
 
@@ -29462,6 +29627,11 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 			a("\t@printf '%s\\n' "
 			  + " ".join(f"{var}/{p[3]}" for p in items)
 			  + f" >> {mani}")
+			if directory == "schemadir":
+				# GSettings reads the compiled file only; a package's own
+				# installation makes it, so not in a staging directory.
+				a('\t@test -n "$(DESTDIR)" || '
+				  'glib-compile-schemas "$(SCHEMADIR)"')
 			if directory in INIT_GLUE:
 				a("endif")
 		a("")
@@ -29495,6 +29665,9 @@ def eject_make(targets, closures, resolutions, cfg, incflags, root, conf,
 		# for the same reason -- the whitespace refusal above keeps such
 		# a path out of a Makefile, but $(DESTDIR) is the reader's.
 		a(f"\t@while IFS= read -r f; do rm -f \"$$f\"; done < {mani}")
+		if any(p[2] == "schemadir" for p in plan):
+			a('\t@test -n "$(DESTDIR)" || '
+			  'glib-compile-schemas "$(SCHEMADIR)"')
 		# Emptied, not removed: an absent manifest means no record and
 		# refuses, an empty one means installed-then-uninstalled, which
 		# is what makes uninstalling twice the ordinary thing it looks
@@ -30448,6 +30621,8 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 		# reason the constant gives: a manifest in $PREFIX ships inside
 		# the package. section 348.
 		_nmani = f"$build_dir/{INSTALL_MANIFEST}"
+		_schemas = ('test -n "$$DESTDIR" || '
+		            'glib-compile-schemas "$$SCHEMADIR"')
 		steps = ["set -e", f': "$${{PREFIX:={defaults["prefix"]}}}"']
 		for key, _default, base in install_rows_for(plan):
 			sub = defaults[key]
@@ -30509,6 +30684,8 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 				    f"{guard}printf '%s\\n' "
 				    f'"$$DESTDIR$${install_var(directory)}/"'
 				    f"{shlex.quote(name)} >> {_nmani}")
+			if directory == "schemadir":
+				steps.append(_schemas)
 		# Same reason as the Makefile: a clean checkout has no .pc, so
 		# the build has to write one. `$$` for a literal dollar here too,
 		# ninja's escape rather than Make's.
@@ -30638,6 +30815,8 @@ def eject_ninja(targets, closures, resolutions, cfg, incflags, root, conf,
 		    f'removing what a rule merely names is how another package\'s '
 		    f'file gets deleted" >&2; exit 1; }}')
 		undo.append(f'while IFS= read -r f; do rm -f "$$f"; done < {_nmani}')
+		if _schemas in steps:
+			undo.append(_schemas)
 		# Emptied rather than removed, for the Makefile's reason: it is
 		# what keeps a second uninstall from reading as "no record".
 		undo.append(f'printf "" > {_nmani}')
@@ -30704,6 +30883,10 @@ INSTALL_DIRS = (
 	# what raidtray ships to say which of its operations need which
 	# authority. A `.policy' by extension, like the two above.
     ("polkitdir",        "share/polkit-1/actions", "prefix"),
+	# gettext opens <language>/LC_MESSAGES/<domain>.mo below the directory
+	# the program names, which is this one, and GSettings its schemas here.
+    ("localedir",        "share/locale",           "prefix"),
+    ("schemadir",        "share/glib-2.0/schemas", "prefix"),
 	# bash-completion loads a file named for the COMMAND from
 	# share/bash-completion/completions when that command is completed, so
 	# ossacli ships ossacli.bash to completions/ossacli -- the one furniture
@@ -31536,6 +31719,12 @@ def install_plan(targets, closures, root):
 					    f"where its own path says")
 				planned.append(("tree", rel, "datadir",
 				                f"{t.name}/{rel}", 0o644))
+
+		# What its own code opens by name, declared or not.
+		_mine = {u.rel for u in closures[t].link}
+		for by, source, directory, name in _OPENED:
+			if by & _mine:
+				planned.append(("tree", source, directory, name, 0o644))
 
 		# @completion: a bash completion installs under the COMMAND it
 		# completes, not the file's own name -- bash-completion sources
@@ -33534,9 +33723,36 @@ def do_uninstall(targets, closures, root, conf, args):
 				pass
 		except OSError:
 			pass
+		compile_schemas(planned, args)
 		info(f"removed {removed} file(s) from {paths['prefix']}"
 		     + (f", {absent} already gone" if absent else ""))
 	return 0
+
+
+def compile_schemas(placed, args):
+	"""Have GSettings read what was just put in its directory, or taken out.
+
+    It reads one compiled file and never the .xml, so a program whose schema
+    was only copied stops at its first g_settings_new. Not in a staging
+    directory: a package's own installation does it there, as Debian's
+    trigger does. With the last schema gone the tool removes its file.
+    """
+	if args.destdir or args.dry_run:
+		return
+	for at in sorted({os.path.dirname(d) for d in placed
+	                  if d.endswith(".gschema.xml")}):
+		tool = shutil.which("glib-compile-schemas")
+		if not tool or not os.path.isdir(at):
+			if os.path.isdir(at):
+				warn(f"the settings schema in {at} is not read until "
+				     f"glib-compile-schemas has run there, and it is not "
+				     f"installed")
+			continue
+		got = subprocess.run([tool, at], capture_output=True, text=True,
+		                     errors="replace")
+		if got.returncode:
+			warn(f"glib-compile-schemas {at} failed: "
+			     f"{(got.stderr or got.stdout).strip()[:300]}")
 
 
 def do_install(targets, closures, root, outdir, conf, args, proj):
@@ -33770,6 +33986,7 @@ def do_install(targets, closures, root, outdir, conf, args, proj):
 			warn(f"installed, but could not write {STATE_DIR}/"
 			     f"{INSTALL_MANIFEST}: {exc.strerror or exc}")
 			note("--uninstall has no record to work from and will refuse")
+	compile_schemas([dst for _s, dst, _m in planned], args)
 	info(f"installed {len(planned)} file(s){where}" if not args.dry_run
 	     else f"{len(planned)} file(s) would be installed{where}")
 	# After the count, not before it: the install is complete and correct,

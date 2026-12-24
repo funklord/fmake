@@ -328,6 +328,7 @@ is not in the sources.
 | A program's name | **Almost always** — the file; for `main.c`, or a file named like its directory, the project and the directory, so `gui/main.c` and `gui/gui.c` are `<project>-gui` and never a bare `gui`; where two programs' files share a name, their directories, or the directory and the file where one directory holds several, which it reports as a guess | `@target`, `[target.*] name` |
 | A library or shared object | **Never** — nothing in a source says "this is a library" | `@kind static\|shared\|library\|module` |
 | Which programs are tests | **Sometimes** — a test directory or a `test_` name; `tests/live/` is the `live` group | `@test`, `@test no` |
+| Translations and settings schemas an install carries | **Almost always** — the domain a source gives `bindtextdomain`, and `po/` with its `LINGUAS`; the schema whose id a source names | `[project] exclude`, or `@data` |
 | Which programs ship | **Sometimes** — every program does, a module never does, and a program under `example/` does not | `@install no`, `@install yes`, `[target.*] install` |
 | A file standing in for libc | **Reported, never guessed** — yours is linked and said, a vendored one is refused, and one beside another program's `main()` is that program's alone | `@interpose`, `@kind module`, `[project] exclude` |
 | Other generated sources | **Never** — a generator is a command nobody can infer | `[generate.*]`, `@rule`, `fmake.mk` |

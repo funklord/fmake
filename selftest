@@ -51681,6 +51681,102 @@ def the_moc_output_of_the_header_that_was_read_is_linked(t):
 	      f"moc's output is not for a list: {said}")
 
 
+@case
+def an_install_carries_the_translations_and_schema_a_program_opens(t):
+	"""Section 734. A program's translations and settings schema are opened
+	by a name its source gives, and an install left both behind: it spoke
+	English only, and g_settings_new stops a program whose schema is not
+	there. Eleven released GTK packages install the same files now as
+	their own builds do.
+
+	The names go through two macros, as config.h has them. fi.po is not in
+	LINGUAS, and a schema nothing names stays behind: the controls."""
+	for tool in ("msgfmt", "glib-compile-schemas", "pkg-config"):
+		if not shutil.which(tool):
+			raise Skip(f"no {tool} here")
+	if subprocess.run(["pkg-config", "--exists", "gio-2.0"]).returncode:
+		raise Skip("no gio here")
+	inst = os.path.join(t.dir, "inst")
+	t.write("src/names.h", '#define PACKAGE "greet"\n'
+	        "#define GETTEXT_PACKAGE PACKAGE\n")
+	t.write("src/main.c", "#include <gio/gio.h>\n#include <libintl.h>\n"
+	        '#include <stdio.h>\n#include "names.h"\n/** @target greet */\n'
+	        "int main(void)\n{\n"
+	        f'\tbindtextdomain (GETTEXT_PACKAGE, "{inst}/share/locale");\n'
+	        '\tGSettings *s = g_settings_new("org.demo.greet");\n'
+	        '\tprintf("%d\\n", g_settings_get_int(s, "times"));\n'
+	        "\treturn 0;\n}\n")
+	for lang in ("de", "sv", "fi"):
+		t.write(f"po/{lang}.po", 'msgid ""\nmsgstr "Content-Type: '
+		        'text/plain; charset=UTF-8\\n"\n\nmsgid "hello"\n'
+		        f'msgstr "{lang}"\n')
+	t.write("po/LINGUAS", "# shipped\nde sv\n")
+	for name in ("greet", "greet.plugin", "other"):
+		t.write(f"data/org.demo.{name}.gschema.xml",
+		        f'<schemalist><schema id="org.demo.{name}" path="/{name}/">'
+		        '<key name="times" type="i"><default>7</default></key>'
+		        "</schema></schemalist>\n")
+
+	def placed():
+		return sorted(os.path.relpath(os.path.join(d, f), inst)
+		              for d, _s, fs in os.walk(inst) for f in fs)
+	want = ["bin/greet", "share/glib-2.0/schemas/gschemas.compiled",
+	        "share/glib-2.0/schemas/org.demo.greet.gschema.xml",
+	        "share/glib-2.0/schemas/org.demo.greet.plugin.gschema.xml",
+	        "share/locale/de/LC_MESSAGES/greet.mo",
+	        "share/locale/sv/LC_MESSAGES/greet.mo"]
+	r = t.fmake()
+	check(r.returncode == 0 and "msgfmt" not in r.stdout
+	      and not os.path.exists(os.path.join(t.dir, ".fmake/locale")),
+	      f"a plain build has no use for a catalogue: {r.stdout}{r.stderr}")
+	r = t.fmake("--install", "--prefix", inst)
+	check(r.returncode == 0 and placed() == want,
+	      f"{placed()}\n{r.stdout}{r.stderr}")
+	ran = subprocess.run([os.path.join(inst, "bin/greet")], text=True,
+	                     capture_output=True, timeout=60, env={
+	                         **os.environ, "GSETTINGS_BACKEND": "memory",
+	                         "XDG_DATA_DIRS": os.path.join(inst, "share")})
+	check(ran.stdout == "7\n", f"the schema is not read: {ran.stderr}")
+	r = t.fmake("--uninstall", "--prefix", inst)
+	check(r.returncode == 0 and placed() == [], f"left behind: {placed()}")
+
+	t.write("out.mk", t.fmake("--eject", "make").stdout)
+	for goal, then in (("install", want), ("uninstall", [])):
+		r = subprocess.run(["make", "-f", "out.mk", goal, f"PREFIX={inst}"],
+		                   cwd=t.dir, capture_output=True, text=True,
+		                   timeout=300)
+		check(r.returncode == 0 and placed() == then,
+		      f"ejected {goal}: {placed()}\n{r.stdout}{r.stderr}")
+
+
+@case
+def the_languages_are_those_the_tree_ships(t):
+	"""Section 734. Before po/LINGUAS the list was ALL_LINGUAS in
+	configure.ac, over several lines: galculator has 42 .po files and ships
+	26. And a tree of two programs keeps each one's under its own name."""
+	if not shutil.which("msgfmt"):
+		raise Skip("no msgfmt here")
+	body = 'msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n'
+	for n in ("one", "two"):
+		t.write(f"{n}.c", "#include <libintl.h>\n#include <stddef.h>\n"
+		        f'int main(void) {{ return bindtextdomain("{n}", "/x")'
+		        " == NULL; }\n")
+		t.write(f"po/{n}/{n}.pot", body)
+	for po in ("one/de", "one/sv", "one/fi", "two/sv", "two/pt_BR"):
+		t.write(f"po/{po}.po", body)
+	t.write("configure.ac", "AC_INIT(one, 1)\nALL_LINGUAS=\"de \\\n"
+	        "\tsv pt_BR\"\nAC_OUTPUT\n")
+	r = t.fmake("--install", "--prefix", "/usr", "--destdir",
+	            os.path.join(t.dir, "stage"))
+	at = os.path.join(t.dir, "stage/usr/share/locale")
+	got = sorted(os.path.relpath(os.path.join(d, f), at)
+	             for d, _s, fs in os.walk(at) for f in fs)
+	check(r.returncode == 0 and got == [
+	    f"{x}.mo" for x in ("de/LC_MESSAGES/one", "pt_BR/LC_MESSAGES/two",
+	                        "sv/LC_MESSAGES/one", "sv/LC_MESSAGES/two")],
+	      f"{got}\n{r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):
