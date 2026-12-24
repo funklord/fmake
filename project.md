@@ -771,6 +771,7 @@ that had been green about nothing for five commits ·
 [719. What a GTK program's build writes for it](#719-what-a-gtk-programs-build-writes-for-it)
 [720. bison and flex, where a source asks](#720-bison-and-flex-where-a-source-asks)
 [721. Libraries, and trees of many programs](#721-libraries-and-trees-of-many-programs)
+[722. A tree its own build has configured](#722-a-tree-its-own-build-has-configured)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52635,3 +52636,58 @@ Cases `an_initialised_table_is_found_as_a_definition`,
 `a_helper_of_tests_not_built_is_not_unreached`,
 `q_object_in_a_string_is_no_class` and
 `kernel_doc_arguments_are_not_directives`.
+
+## 722. A tree its own build has configured
+
+Of 24 programs from Debian's archive built bare on 2026-12-24, six built, and
+most of the others stopped at a `config.h`. fmake says to run the step that
+writes it, and writing it itself is not its business (section 717). So twelve
+were tried again after that step, and two built. The advice had been followed
+and the error was the same.
+
+**`meson setup build` writes `build/config.h`, and `build` is a directory the
+walk skips by name**, its headers with its sources. A header that a source
+includes, and that nothing in the tree or the system answers, is looked for in
+the root's skipped directories that a build has set up: one holding
+`meson-private`, `CMakeCache.txt` or `config.status`. It is said each time,
+with the tool to run again. swaylock, swayidle, wlogout, mpc and wdisplays
+get past it, and the last three build.
+
+fmake's own rules come first. foot's `build/` holds the headers of its
+protocols once meson has built there, and taking those left no rule for the
+code beside them.
+
+Then the messages were taken at their word by a script: run the step named,
+paste the one line of macros. Of twelve Wayland and GTK programs, swayidle,
+zathura, sakura, mako and cage built, and labwc, sway and kanshi built their
+main programs and stopped at another. Bare, none of the twelve does.
+
+Nothing else is taken from there. A source there was generated
+by that build, and a header nobody asked for could be another configuration's. Two
+such directories whose copies differ give none, and are named.
+
+**What that directory records is quoted, and not applied.** meson writes
+`compile_commands.json` as it sets up, and cmake a `flags.make`, with every
+macro's value filled in. Where the advice had `SYSCONFDIR=...` it now has the
+value, and one line gives all the macros that build passes and this one does
+not. Two sources that define the same thing, swaylock's `pam.c` and
+`shadow.c`, are still not chosen between, but which one that build compiles is
+said, with the `exclude` that does the same, and so is a file that fails here
+and that build leaves out (kanshi's `ctl.c`, where there is no libvarlink).
+Passing them unasked is the
+question of section 15, whether fmake should read another build's flags, and is
+the holder's.
+
+An automake Makefile's `$(pkgdatadir)` is made of variables made of variables,
+which were filled in once and are now filled in to the end.
+
+**The step is named**: `meson setup build`, `cmake -B build`, `./configure`,
+`make NAME`, and `meson compile -C build` where the directory is set up and
+the header is one the build itself writes.
+
+Cases `a_header_a_configured_build_directory_holds_is_used`,
+`a_built_directory_does_not_replace_what_fmake_writes`,
+`the_command_that_writes_a_missing_header_is_named`,
+`a_configured_build_answers_what_it_decided` and
+`a_define_a_configured_build_spells_out_is_given`.
+`tool/archive_sweep.py --configured` is the way these were tried.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build released programs with a bare fmake, each in a machine with its libraries.
 
-    tool/archive_sweep.py [--jobs N] [--keep DIR] [--command CMD] PACKAGE...
+    tool/archive_sweep.py [--jobs N] [--keep DIR] [--configured | --command CMD] PACKAGE...
     tool/archive_sweep.py swaylock foot fuzzel
 
 What Debian packages is what fmake is for, and most of it wants a library that
@@ -13,13 +13,15 @@ first, since it is not the author's, and Debian's patches stay in.
 One line comes back for each: built, up to date on the second run, or the
 exit status; the whole output is in DIR/PACKAGE.log (--keep, or a directory
 that is named at the end). A failure is not a fault until it is read: a
-program whose configure step probes the machine is not one fmake builds.
+program whose configure step probes the machine is not one fmake builds
+bare. --configured runs that step first, as its author says to, and then
+fmake.
 
 HOW IT STOPS: every machine ends with its script or at LIMIT, hull's own
 time limit, and takes what it wrote with it, since its disk is memory. No
 more than --jobs run at once, two unless told otherwise. Nothing of the
-program's own is run but what fmake runs to build it, and nothing here can
-be reached from there.
+program's own is run but what fmake runs to build it, and its configure step
+with --configured, and nothing here can be reached from there.
 """
 
 import argparse
@@ -62,6 +64,16 @@ as_user sh -c "$(cat /out/command)" > /out/again 2>&1
 grep -qE '^\[[0-9]+/[0-9]+\]|^LD |^AR ' /out/again && { echo "=== again"; cat /out/again; exit 51; }
 exit 0
 """
+CONFIGURED = """
+if [ ! -e /tmp/configured ]; then
+	if [ -x configure ]; then ./configure
+	elif [ -f configure.ac ] || [ -f configure.in ]; then autoreconf -fi && ./configure
+	elif [ -f meson.build ]; then meson setup build
+	elif [ -f CMakeLists.txt ]; then cmake -B build
+	fi > /tmp/configured 2>&1 || {
+		tail -5 /tmp/configured; echo "!!! its configure step failed"; exit 9; }
+fi
+fmake -j4"""
 SAID = {0: "built", 41: "no compiler could be installed", 42: "its build dependencies do not install",
         43: "no source", 44: "the source did not unpack", 50: "did not build",
         51: "built, and the second run built something again"}
@@ -113,7 +125,11 @@ def main(argv):
 	parser.add_argument("--jobs", type=int, default=2)
 	parser.add_argument("--keep", help="where the logs go")
 	parser.add_argument("--command", default="fmake -j4", help="run in the source tree instead")
+	parser.add_argument("--configured", action="store_true",
+	                    help="run the program's own configure step before fmake")
 	args = parser.parse_args(argv)
+	if args.configured:
+		args.command = CONFIGURED
 	for package in args.package:
 		if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", package):
 			parser.error(f"{package!r} is not a package's name")

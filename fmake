@@ -4314,6 +4314,92 @@ def default_header_rules(root, conf, scans, hdrs, declared):
 	return rules
 
 
+# What each build system leaves in a directory it has configured.
+CONFIGURED_BY = (("meson-private", "meson"), ("CMakeCache.txt", "cmake"),
+                 ("config.status", "configure"))
+
+
+def configured_dirs(root, pruned):
+	"""{directory: tool} for the root's build directories, configured ones.
+
+    Of those the walk drops by name: another, `builddir/', is walked and
+    its headers are seen already."""
+	out = {}
+	for d in sorted(pruned):
+		if os.sep in d:
+			continue
+		for mark, tool in CONFIGURED_BY:
+			if os.path.exists(os.path.join(root, d, mark)):
+				out[d] = tool
+				break
+	return out
+
+
+def configured_headers(root, conf, cfg, scans, hdrs, dirs, declared):
+	"""Headers a source wants that only a configured build directory has.
+
+    `meson setup build' writes swayidle's config.h into build/, which the
+    walk skips by name, so whoever did as the error said and ran that step
+    got the error again. What the tree's own configure step wrote is the
+    answer to an include nothing else in the tree answers. Nothing more is
+    taken from there: no source, and no header that is not asked for.
+
+    One beside where the source would have it, `build/src/config.h' for
+    src/main.c, then one at the directory's top, then the only one there
+    is. Two directories with different answers give none, which is said.
+    """
+	made = {os.path.basename(o) for r in declared.values()
+	        for o in r.get("outputs", ())}
+	tails = set()
+	for h in hdrs:
+		parts = h.replace(os.sep, "/").split("/")
+		tails.update("/".join(parts[i:]) for i in range(len(parts)))
+	want = {}
+	for rel, scan in sorted(scans.items()):
+		if exclude_by_pattern(conf, rel):
+			continue
+		for kind, name, _line in scan.get("incs") or ():
+			if (name in tails or name.startswith(("/", "."))
+			        or os.path.basename(name) in made
+			        or os.path.splitext(name)[1] not in HDR_EXTS
+			        or kind == "<" and any(
+			            os.path.isfile(os.path.join(d, name))
+			            for d in cfg.sysincdirs)):
+				continue
+			want.setdefault(name, os.path.dirname(rel))
+	if not want:
+		return {}
+	found = {}
+	for top in dirs:
+		have = set()
+		for at, down, files in os.walk(os.path.join(root, top)):
+			down[:] = sorted(d for d in down if d not in
+			                 ("meson-private", "CMakeFiles", STATE_DIR))
+			have.update(os.path.relpath(os.path.join(at, f), root)
+			            for f in files
+			            if os.path.splitext(f)[1] in HDR_EXTS)
+		for name, near in want.items():
+			fits = [h for h in have if h.endswith(os.sep + name)]
+			for h in (os.path.join(top, near, name), os.path.join(top, name),
+			          fits[0] if len(fits) == 1 else None):
+				if h and os.path.normpath(h) in have:
+					found.setdefault(name, []).append(os.path.normpath(h))
+					break
+	out = {}
+	for name, rels in found.items():
+		texts = set()
+		for rel in rels:
+			with open(os.path.join(root, rel), "rb") as fh:
+				texts.add(fh.read())
+		if len(texts) > 1:
+			warn(f"{name} is in {' and '.join(rels)}, which differ, and "
+			     f"neither is used: remove the build directory that is "
+			     f"not this build's")
+		else:
+			out[rels[0]] = name
+	return out
+
+
 GRAMMAR_DIR = os.path.join(STATE_DIR, "grammar")
 _GRAMMAR_CXX = {".yy", ".ypp", ".yxx", ".ll", ".lpp", ".lxx"}
 RE_GRAMMAR_CXX = re.compile(r'^%(?:language\s*"c\+\+"|skeleton\s*"[^"\n]*\.cc"'
@@ -11399,6 +11485,63 @@ RE_BUILD_VARIABLE = re.compile(r"\$[({](\w+)[)}]")
 RE_FIXED_VALUE = re.compile(r'"[^"$@`\\\n]*"|[\w.+-]+')
 
 
+def configured_commands(root):
+	"""What the tree's configured build directories say they compile with.
+
+    Returns ({macro: {its definitions}}, {source} or None). meson writes
+    compile_commands.json when it sets a directory up, and cmake where it is
+    asked to; a flags.make holds cmake's macros and no sources. Each value
+    is the one that build decided on, its directories filled in, so advice
+    that would have left it to the reader can give it.
+    """
+	defines, sources = {}, None
+
+	def take(words):
+		words = iter(words)
+		for w in words:
+			w = next(words, "") if w == "-D" else \
+			    w[2:] if w.startswith("-D") else ""
+			if w:
+				defines.setdefault(w.partition("=")[0], set()).add(w)
+	try:
+		dirs = configured_dirs(root, os.listdir(root))
+	except OSError:
+		dirs = {}
+	for d in dirs:
+		at = os.path.join(root, d)
+		try:
+			with open(os.path.join(at, "compile_commands.json"),
+			          encoding="utf-8", errors="replace") as fh:
+				entries = json.load(fh)
+			for e in entries:
+				take(e.get("arguments") or shlex.split(e["command"]))
+				rel = os.path.relpath(os.path.realpath(os.path.join(
+				    e["directory"], e["file"])), os.path.realpath(root))
+				sources = (sources or set()) | {rel}
+			continue
+		except (OSError, ValueError, KeyError, TypeError, AttributeError):
+			pass
+		for path in sorted(glob.glob(os.path.join(
+		        glob.escape(at), "**", "flags.make"), recursive=True))[:200]:
+			try:
+				with open(path, errors="replace") as fh:
+					for line in fh:
+						if re.match(r"(?:C|CXX)_DEFINES = ", line):
+							take(shlex.split(line.partition("=")[2]))
+			except (OSError, ValueError):
+				continue
+	return defines, sources
+
+
+def _configured_define(name, defines):
+	"""`NAME=value' where every command that defines `name' agrees, or None."""
+	said = defines.get(name, ())
+	if len(said) != 1:
+		return None
+	one = next(iter(said))
+	return one if "=" in one and "'" not in one else None
+
+
 def _fixed_define(name, place, line, root):
 	"""`NAME=value' where the build file's line settles the value, or None.
 
@@ -11437,6 +11580,16 @@ def _fixed_define(name, place, line, root):
 		values = set(re.findall(pat, text, re.M))
 		return values.pop() if len(values) == 1 else "$"
 
+	def filled(rest):
+		# `sysconfdir = ${prefix}/etc' in a configured Makefile. Bounded,
+		# as a variable may be given itself.
+		for _ in range(8):
+			more = RE_BUILD_VARIABLE.sub(variable, rest)
+			if more == rest or len(more) > 4096:
+				break
+			rest = more
+		return rest
+
 	if meson:
 		m = re.search(r"\.set(_quoted)?\(\s*'" + re.escape(name)
 		              + r"'\s*,\s*(.+?)\s*\)*\s*$", line)
@@ -11465,7 +11618,7 @@ def _fixed_define(name, place, line, root):
 		              + re.escape(name) + "=", line)
 		if not m:
 			return None
-		rest = RE_BUILD_VARIABLE.sub(variable, line[m.end():])
+		rest = filled(line[m.end():])
 		if cmake:
 			# Quotes are kept as they stand, escaped or not.
 			rest = rest.replace("\\", "")
@@ -11686,6 +11839,38 @@ def _tree_build_writes(name, root, blame):
 				       "writes it"
 	rel = _template_elsewhere(name, root)
 	return (rel, "is its template") if rel else None
+
+
+def _step_that_writes(place, name, root):
+	"""`: `meson setup build'', the command that makes `name', or "".
+
+    `place' is where `_tree_build_writes' found it said. What it leaves in
+    build/ is looked for there (`configured_headers'), so this is all that
+    is asked of the reader. Where the directory is set up already the
+    header is one the build itself writes.
+    """
+	def here(f):
+		return os.path.exists(os.path.join(root, f))
+	place = re.sub(r":\d+$", "", place)
+	what = os.path.basename(place)
+	base = os.path.basename(name)
+	if what in ("Makefile", "GNUmakefile", "makefile"):
+		at = os.path.dirname(place)
+		return f": `make {f'-C {shlex.quote(at)} ' if at else ''}{base}'"
+	tools = []
+	if what == "meson.build" or not what.endswith((".txt", ".cmake", ".ac")):
+		tools.append(("meson.build", "meson-private", "meson setup build",
+		              "meson compile -C build"))
+	if what == "CMakeLists.txt" or place.endswith((".cmake", ".in")):
+		tools.append(("CMakeLists.txt", "CMakeCache.txt", "cmake -B build",
+		              "cmake --build build"))
+	if what != "meson.build" and what != "CMakeLists.txt" \
+	        and here("configure"):
+		return "" if here("config.status") else ": `./configure'"
+	for f, mark, first, then in tools:
+		if here(f):
+			return f": `{then if here(os.path.join('build', mark)) else first}'"
+	return ""
 
 
 def _template_elsewhere(name, root):
@@ -12748,7 +12933,7 @@ def command_key(u, cfg, incflags):
 
 def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
                   broken=None, tree_headers=(), quiet=False, origins=None,
-                  vendored=(), excluded=None, module_exports=()):
+                  vendored=(), excluded=None, module_exports=(), given=()):
 	"""Compile what is stale. Returns True if anything was actually built.
 
     `broken` collects the files that would not compile, so the caller can
@@ -13296,7 +13481,8 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				if _made:
 					note(f"{_made[0]} {_made[1]}: {os.path.basename(miss)} "
 					     f"is made by this tree's own build -- run that "
-					     f"step first, or a [generate] rule in {CONF_FILE} "
+					     f"step first{_step_that_writes(_made[0], miss, root)}"
+					     f", or a [generate] rule in {CONF_FILE} "
 					     f"makes it here; a copy named below may be another "
 					     f"platform's")
 				if len(found) > 1:
@@ -13476,7 +13662,9 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 								note(f"{_wp} {_ww}: {os.path.basename(miss)} "
 								     f"is made by this tree's own build, not "
 								     f"installed from a package -- run that "
-								     f"step first, or a [generate] rule in "
+								     f"step first"
+								     f"{_step_that_writes(_wp, miss, root)}"
+								     f", or a [generate] rule in "
 								     f"{CONF_FILE} makes it here")
 							else:
 								note(f"if it comes from a package, install "
@@ -13614,7 +13802,9 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 				for _p, _l in dict.fromkeys((_p, _l) for _n, _p, _l
 				                            in _given):
 					note(f"   {_p}: {_l[:100]}")
-				_fixed = [_fixed_define(n, _p, _l, root)
+				_told = configured_commands(root)[0]
+				_fixed = [_configured_define(n, _told)
+				          or _fixed_define(n, _p, _l, root)
 				          for n, _p, _l in _given]
 				_fill = ", ".join(f"'{v or n + '=...'}'"
 				                  for n, v in zip(_names, _fixed))
@@ -13628,6 +13818,32 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 					note(f"   {u.rel}")
 				if len(hit) > 4:
 					note(f"   ... and {len(hit) - 4} more")
+		# And every macro the configured build passes, in one line: labwc
+		# and foot stop at one after another, and each is a build.
+		_mine = {f[2:].partition("=")[0] for f in given
+		         if f.startswith("-D")}
+		_told, _built = configured_commands(root)
+		# A file that build leaves out fails here for the reason it was
+		# left out: kanshi's ctl.c, where there is no libvarlink.
+		_left = sorted(r for r in {u.rel for h in groups.values()
+		                             for u, _e in h}
+		               if _built and r not in _built
+		               and not r.startswith(STATE_DIR + os.sep))
+		if _left:
+			_lhead, _lrest = capped(_left, 12)
+			note(f"the build this tree has configured does not compile "
+			     f"{'this one' if len(_left) == 1 else 'these'}: [project] "
+			     f"exclude = [{', '.join(json.dumps(p) for p in _lhead)}"
+			     f"{', ...' if _lrest else ''}] in {CONF_FILE}"
+			     + (f"; {_lrest} more with -v" if _lrest else ""))
+		_more = [d for n, ds in sorted(_told.items())
+		         if n not in _mine and n != "NDEBUG" and len(ds) == 1
+		         for d in ds if "'" not in d]
+		if _more:
+			note(f"the build this tree has configured passes "
+			     f"{len(_more)} macro{'s' if len(_more) > 1 else ''} that "
+			     f"this one does not: [project] defines = "
+			     f"[{', '.join(repr(d) for d in _more)}] in {CONF_FILE}")
 		# One line for all of them. A vendored library with its own include
 		# layout produces a group per header -- thorvg gave ten -- and
 		# collecting them by hand to re-run is work fmake has already done.
@@ -20110,6 +20326,28 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	    root, conf, cfg, {r: scans[r] for r in _compiled
 	                      + [h for h in hdrs if h in scans]},
 	    srcs, hdrs, _declared))
+	# After the rules above, so that a header one of them writes is not
+	# taken: foot's build/ has the protocol headers once meson has built
+	# there, and the code that goes with them would have been missing.
+	# What is taken may include another: config.h, then version.h.
+	configured, _dirs = [], configured_dirs(root, _pruned)
+	while _dirs:
+		_more = [h for h in configured_headers(
+		    root, conf, cfg, {r: scans[r] for r in _compiled
+		                 + [h for h in hdrs if h in scans]},
+		    hdrs, _dirs,
+		    {**_declared, **conf.inferred_rules}) if h not in configured]
+		if not _more:
+			break
+		configured += _more
+		hdrs = sorted(hdrs + _more)
+		scan_all(_more)
+	if configured:
+		_by = _dirs[configured[0].split(os.sep)[0]]
+		info(f"{', '.join(sorted(configured)[:3])}"
+		     f"{f' and {len(configured) - 3} more' if len(configured) > 3 else ''}"
+		     f" used as {_by} wrote {'it' if len(configured) == 1 else 'them'}"
+		     f"; run {_by} again where that is out of date")
 	if not args.dry_run:
 		prune_generated(root, GRAMMAR_DIR,
 		                [o for r in conf.inferred_rules.values()
@@ -20139,6 +20377,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# No second report: the walk is the same walk and the line above
 		# has already been printed.
 		srcs = [r for r in srcs if os.path.dirname(r) not in ignored_dirs]
+		hdrs += [h for h in configured if h not in hdrs]
 		for rel in generated:
 			ext = os.path.splitext(rel)[1]
 			if ext in SRC_EXTS and rel not in srcs:
@@ -23083,7 +23322,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		              excluded=lambda d: (lambda p: p and exclude_words(
 		                  conf, p))(incdir_excluded(d)),
 		              module_exports={m for sc in scans.values()
-		                              for m in (sc.get("modiface") or [])})
+		                              for m in (sc.get("modiface") or [])},
+		              given=conf.cflags())
 		# The architecture to require is whatever fmake just compiled. Asking
 		# the objects avoids having to know anything about toolchain
 		# triplets, and is right by construction -- but it means waiting
@@ -24104,6 +24344,17 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		# per run would have been section 394's cost; this is worse,
 		# because the first symbol is no more important than the
 		# others and reads as though it were the problem.
+		# The tree's own build has answered it, where it is configured:
+		# swaylock's compiles pam.c or shadow.c by whether PAM is there.
+		_built = configured_commands(root)[1]
+		_rivals = sorted({p for _t, _s, _p in trouble for p in _p})
+		_out = [p for p in _rivals if _built and p not in _built]
+		if _out and any(p in _built for p in _rivals):
+			lines += ["", f"The build this tree has configured compiles "
+			          f"{', '.join(p for p in _rivals if p in _built)}"
+			          f" and not {', '.join(_out)}: [project] exclude = "
+			          f"[{', '.join(json.dumps(p) for p in _out)}] in "
+			          f"{CONF_FILE} does the same."]
 		_others = sorted({_s for _t, _s, _p in trouble} - {first_sym})
 		if _others:
 			_ohead, _orest = capped(_others, 6)

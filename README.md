@@ -1651,6 +1651,10 @@ both were reasonable ones.
   run would have reached. What has no equivalent here is a probe with no
   package behind it — compiling a snippet to see whether a function exists
   or what size a type is.
+  Where a program has such a step of its own, run that and then fmake: a
+  `config.h` that `./configure`, `meson setup build` or `cmake -B build`
+  wrote is used from where it was written, and the macros that build passes
+  are listed for `fmake.toml`.
 - **Fetching dependencies.** It builds what is there and finds libraries
   already installed. It is not a package manager.
 - **C++20 header units and `import std;`.** Named modules are built --

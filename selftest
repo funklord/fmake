@@ -50933,6 +50933,177 @@ def a_fragment_gives_moc_the_compilers_macros(t):
 	      f"moc did not see __GNUC__: {r.stdout}{r.stderr}")
 
 
+@case
+def a_header_a_configured_build_directory_holds_is_used(t):
+	"""Section 722. `meson setup build' writes swayidle's config.h into
+	build/, which the walk skips by name: whoever ran the step the error
+	asked for got the error again. The controls are a header of the
+	tree's own, which wins, a directory nothing configured, and two
+	configured ones that differ, which is not fmake's to settle."""
+	t.write("main.c", '#include <stdio.h>\n#include "config.h"\n'
+	        "int main(void){ puts(WORD); return 0; }\n"
+	        "/** @target prog */\n")
+	t.write("meson.build", "project('p', 'c')\n"
+	        "configure_file(output: 'config.h', configuration: c)\n")
+
+	def said():
+		r = t.fmake()
+		return r.returncode, r.stdout + r.stderr
+	rc, out = said()
+	check(rc != 0 and "`meson setup build'" in out,
+	      f"the step that writes it is not named: {out}")
+
+	t.write("build/config.h", '#include "word.h"\n')
+	t.write("build/word.h", '#define WORD "one"\n')
+	rc, out = said()
+	check(rc != 0, f"a directory nothing configured was read: {out}")
+
+	t.write("build/meson-private/coredata.dat", "")
+	rc, out = said()
+	check(rc == 0 and "build/config.h" in out and "meson wrote" in out,
+	      f"the configured header was not used, or not said: {out}")
+	check(t.run("prog").stdout == "one\n", "the wrong header was used")
+	t.write("build/word.h", '#define WORD "two and longer"\n')
+	rc, out = said()
+	check(rc == 0 and t.run("prog").stdout == "two and longer\n",
+	      f"configured again, and not built again: {out}")
+
+	r = t.fmake("--eject", "make")
+	check(r.returncode == 0 and "-Ibuild" in r.stdout,
+	      f"the ejected build does not look there: {r.stdout}{r.stderr}")
+
+	t.write(".build/CMakeCache.txt", "")
+	t.write(".build/config.h", '#define WORD "three"\n')
+	rc, out = said()
+	check(rc != 0 and ".build/config.h and build/config.h" in out,
+	      f"two that differ were settled: {out}")
+
+	t.write("config.h", '#define WORD "own"\n')
+	rc, out = said()
+	check(rc == 0 and t.run("prog").stdout == "own\n",
+	      f"the tree's own config.h does not win: {out}")
+
+
+@case
+def a_built_directory_does_not_replace_what_fmake_writes(t):
+	"""Section 722. Once foot's own build has run, build/ has the headers
+	of its protocols, and taking those left fmake with no rule for the code
+	beside them: every interface was undefined at the link."""
+	if not shutil.which("glib-compile-resources") or not _have_pkg("gio-2.0"):
+		raise Skip("GLib's tools are not installed")
+	t.write("app.gresource.xml", "<gresources><gresource prefix='/a'>"
+	        "<file>note.txt</file></gresource></gresources>\n")
+	t.write("note.txt", "hello\n")
+	t.write("main.c", '#include <gio/gio.h>\n#include "app-resources.h"\n'
+	        "int main(void){ return app_get_resource() == 0; }\n"
+	        "/** @target prog */\n")
+	t.write("build/meson-private/coredata.dat", "")
+	t.write("build/app-resources.h", "#include <gio/gio.h>\n"
+	        "GResource *app_get_resource(void);\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and t.run("prog").returncode == 0,
+	      f"the header of a build is used without its source: {out}")
+
+
+@case
+def the_command_that_writes_a_missing_header_is_named(t):
+	"""Section 722: `run that step first' left the step to be looked up."""
+	t.write("main.c", '#include "made.h"\nint main(void){ return MADE; }\n')
+	for files, step in (
+	        ({"CMakeLists.txt": "configure_file(made.h.in made.h)\n"},
+	         "cmake -B build"),
+	        ({"made.h.in": "", "configure": "#!/bin/sh\n"}, "./configure"),
+	        ({"Makefile": "made.h: x\n\techo > $@\n"}, "make made.h"),
+	        ({"meson.build": "custom_target('m', output: 'made.h')\n",
+	          "build/meson-private/x": ""}, "meson compile -C build")):
+		for name, text in files.items():
+			t.write(name, text)
+		r = t.fmake()
+		out = r.stdout + r.stderr
+		check(r.returncode != 0 and f"`{step}'" in out,
+		      f"{step} is not named for {sorted(files)}: {out}")
+		for name in files:
+			os.unlink(os.path.join(t.dir, name))
+
+
+@case
+def a_configured_build_answers_what_it_decided(t):
+	"""Section 722. swayidle's SYSCONFDIR and which of swaylock's pam.c and
+	shadow.c is compiled are its build's to say, and a directory meson has
+	set up says both, in compile_commands.json. Said and not applied: the
+	lines printed are pasted here, and the program has to build with them.
+	The control is the same tree not configured."""
+	t.write("meson.build", "project('p', 'c')\nadd_project_arguments("
+	        "'-DCONF_DIR=\"@0@\"'.format(join_paths(p, s)), language: 'c')\n")
+	t.write("main.c", '#include <stdio.h>\nint ask(void);\n'
+	        "int main(void){ puts(CONF_DIR); return ask(); }\n"
+	        "/** @target prog */\n")
+	t.write("pam.c", "int ask(void){ return 0; }\n")
+	t.write("shadow.c", "int ask(void){ return 7; }\n")
+	r = t.fmake()
+	check(r.returncode != 0 and "'CONF_DIR=...'" in r.stdout + r.stderr,
+	      f"the control: nothing is configured: {r.stdout}{r.stderr}")
+
+	at = os.path.join(t.dir, "build")
+	t.write("build/meson-private/coredata.dat", "")
+	t.write("build/compile_commands.json", json.dumps([
+	        {"directory": at, "file": f"../{f}", "command":
+	         f"cc -Ix -D_GNU_SOURCE -DNDEBUG '-DCONF_DIR=\"/usr/local/etc\"' -c ../{f}"}
+	        for f in ("main.c", "pam.c")]))
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and
+	      """defines = ['CONF_DIR="/usr/local/etc"']""" in out,
+	      f"the value the build decided on is not given: {out}")
+	check("""defines = ['CONF_DIR="/usr/local/etc"', '_GNU_SOURCE']""" in out,
+	      f"every macro it passes is not given in one line: {out}")
+	t.write("fmake.toml", "[project]\n"
+	        """defines = ['CONF_DIR="/usr/local/etc"']\n""")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and 'exclude = ["shadow.c"]' in out,
+	      f"which source that build compiles is not said: {out}")
+	with open(os.path.join(t.dir, "fmake.toml"), "a") as f:
+		f.write('exclude = ["shadow.c"]\n')
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").stdout == "/usr/local/etc\n",
+	      f"the lines it printed do not build it: {r.stdout}{r.stderr}")
+
+	# kanshi's ctl.c, which its build leaves out where libvarlink is not
+	# there. main.c fails too and is in that build, so it is not named.
+	t.write("ctl.c", "#include <no_such_library.h>\n"
+	        "int main(void){ return 0; }\n")
+	t.write("main.c", "#error broken\n")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode != 0 and 'exclude = ["ctl.c"]' in out,
+	      f"a file that build leaves out is not named: {out}")
+
+
+@case
+def a_define_a_configured_build_spells_out_is_given(t):
+	"""Section 722: cmake's flags.make, and an automake Makefile, whose
+	directories are variables made of variables."""
+	t.write("main.c", "#include <stdio.h>\n"
+	        "int main(void){ return puts(DATA_DIR) < 0; }\n")
+	t.write("Makefile", "prefix = /opt\ndatadir = ${prefix}/share\n"
+	        "pkgdatadir = $(datadir)/p\nloop = $(loop)x\n"
+	        'CPPFLAGS = -DDATA_DIR=\\"$(pkgdatadir)\\"\n')
+	r = t.fmake()
+	check("""'DATA_DIR="/opt/share/p"'""" in r.stdout + r.stderr,
+	      f"variables in variables are not filled in: {r.stdout}{r.stderr}")
+	os.unlink(os.path.join(t.dir, "Makefile"))
+	t.write("CMakeLists.txt",
+	        'add_definitions(-DDATA_DIR="${CMAKE_INSTALL_PREFIX}/share")\n')
+	t.write("build/CMakeCache.txt", "")
+	t.write("build/CMakeFiles/p.dir/flags.make",
+	        'C_DEFINES = -DDATA_DIR=\\"/usr/local/share\\"\n\nC_FLAGS = -g\n')
+	r = t.fmake()
+	check("""'DATA_DIR="/usr/local/share"'""" in r.stdout + r.stderr,
+	      f"cmake's own value is not given: {r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):
