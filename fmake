@@ -274,7 +274,7 @@ SOUGHT_NAMES_MAX = 64
 # package is installed, removed or has its .pc rewritten in place, and the
 # entries written under the old stamp can never be read again.
 HEADER_SIGS_KEPT = 4
-CACHE_VER   = 10  # scans record the names a macro spells as another
+CACHE_VER   = 11  # scans record the names a macro spells as main
 
 class Lang:
 	"""One source language: how to compile it and what its text means.
@@ -1209,6 +1209,12 @@ RE_RENAME = re.compile(
     r'^[ \t]*#[ \t]*define[ \t]+([^\W\d]\w{2,})(?:\([^)\n]*\))?[ \t]+'
     r'(?!\1\b)(\w*\1\w*)(?:[ \t]*\([^)\n]*\))?[ \t]*$', re.M)
 
+# A name that is another spelling of main: expat's xmltchar.h and
+# libdeflate's prog_util.h have `#define tmain main', and their programs
+# write `int tmain(int argc, tchar *argv[])'.
+RE_MAIN_ALIAS = re.compile(
+    r'^[ \t]*#[ \t]*define[ \t]+([^\W\d]\w*)[ \t]+main[ \t]*$', re.M)
+
 # The class an out-of-line member is defined in, which is how a vtable gets
 # proposed at all. `_ZTV6Widget' is not a string any source spells, so
 # section 15 recorded that nothing scanning for apparent definitions reaches
@@ -2029,6 +2035,7 @@ def scan_source(path):
 	    "genby":    generated_by(comments),
 	    "defs":     sorted(defs),
 	    "renames":  sorted({(b, a) for a, b in RE_RENAME.findall(code)}),
+	    "main_as":  sorted(set(RE_MAIN_ALIAS.findall(code))),
 	    # The classes this defines a member of, out of line, and the
 	    # namespaces it opens: who a file that replaces a library's own
 	    # function names, where one that overrides it in a class of its
@@ -21406,6 +21413,21 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		note(f"[headers] {cfg.driver(True)} named no search path, so an "
 		     f"unresolved angle include is judged by the built-in list "
 		     f"alone")
+
+	# A main() written under another name, which a header of the file's own
+	# spells as main (section 727). As with a main() behind an #if, the
+	# object settles it: a tree that says so for another system only is
+	# told once that there was none.
+	_spelled = {n for sc in scans.values() for n in sc.get("main_as") or ()}
+	for rel in srcs if _spelled else ():
+		sc = scans.get(rel)
+		if not sc or sc.get("has_main") \
+		   or not _spelled.intersection(sc.get("defs") or ()):
+			continue
+		_seen = [sc, *(scans.get(h) or {}
+		               for h in proj.reachable_headers([rel]))]
+		if any(set(x.get("main_as") or ()) & set(sc["defs"]) for x in _seen):
+			scans[rel] = {**sc, "has_main": True}
 
 	# ---- crates -------------------------------------------------------
 	# Rust before targets, because it decides which .rs files can root one.

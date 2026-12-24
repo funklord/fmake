@@ -776,6 +776,7 @@ that had been green about nothing for five commits ·
 [724. A stanza for two programs that define one name](#724-a-stanza-for-two-programs-that-define-one-name)
 [725. Another program's function, taken unasked](#725-another-programs-function-taken-unasked)
 [726. The headers of a file found by a symbol](#726-the-headers-of-a-file-found-by-a-symbol)
+[727. A main under another name](#727-a-main-under-another-name)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -52843,3 +52844,19 @@ built were built again bare, and those that stop do so where 1.01-020 did.
 
 Cases `the_headers_of_a_file_found_by_a_symbol_are_followed` and
 `the_config_header_that_configure_wrote_is_the_one`.
+
+## 727. A main under another name
+
+expat's `xmlwf` and libdeflate's programs write `int tmain(int argc, tchar
+*argv[])`, and a header of theirs has `#define tmain main`, or `wmain` for
+Windows. The scan found no `main`, so libdeflate was one library of everything
+in the tree, and stopped at four fuzzers that each define
+`LLVMFuzzerTestOneInput`. A small tree of that shape built a library, and said
+that a file in it defines `main()` and how to declare it.
+
+A source that defines a function by a name that it, or a header it reaches,
+spells as `main` is a program now. The scan does not evaluate `#if`, so a tree
+that does so for another system alone is guessed wrong and corrected by the
+object, as with any `main` behind a condition.
+
+Case `a_main_spelled_by_a_header_is_a_program`.

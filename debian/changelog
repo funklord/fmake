@@ -10,6 +10,8 @@ fmake (1.01-021) unstable; urgency=medium
   * A package whose include directory is not used no longer adds its
     macros, as libbsd's overlay did.
   * The config.h that configure wrote is taken where a tree has another.
+  * A program whose main() is written under another name, as tmain(), is
+    found.
 
  -- Nabeel Sowan <nabeel@vibes.se>  Thu, 24 Dec 2026 03:56:32 +0100
 

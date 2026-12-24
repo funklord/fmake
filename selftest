@@ -51465,6 +51465,25 @@ def the_config_header_that_configure_wrote_is_the_one(t):
 	      f"config.status was not asked: {r.stdout}{r.stderr}")
 
 
+@case
+def a_main_spelled_by_a_header_is_a_program(t):
+	"""Section 727. xmlwf and libdeflate-gzip write tmain(), which a header
+	spells as main. The control: a tmain() that no header spells so is a
+	function like another."""
+	t.write("tchar.h", "#ifdef _WIN32\n#define tmain wmain\n#else\n"
+	        "#define tmain main\n#endif\n")
+	t.write("lib.c", "int helper(void){ return 3; }\n")
+	t.write("prog.c", '#include "tchar.h"\nint helper(void);\n'
+	        "int tmain(int argc, char **argv){ return helper(); }\n")
+	r = t.fmake()
+	check(r.returncode == 0 and t.run("prog").returncode == 3,
+	      f"tmain is main here: {r.stdout}{r.stderr}")
+	t.write("tchar.h", "\n")
+	r = t.fmake()
+	check(r.returncode == 0 and "built lib" in r.stdout + r.stderr,
+	      f"a plain tmain() rooted a program: {r.stdout}{r.stderr}")
+
+
 # ---------------------------------------------------------------------------
 
 def run_case(c, _again=False):
