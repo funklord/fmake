@@ -786,6 +786,7 @@ that had been green about nothing for five commits ·
 [734. The translations and settings a program opens](#734-the-translations-and-settings-a-program-opens)
 [735. A desktop entry that is still a template](#735-a-desktop-entry-that-is-still-a-template)
 [736. A form that another build had read](#736-a-form-that-another-build-had-read)
+[737. Another directory's version.h](#737-another-directorys-versionh)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -53086,3 +53087,19 @@ when it was made, and what somebody committed stays theirs.
 
 Cases `a_form_is_read_and_not_another_builds_header_of_it` and
 `a_file_made_before_its_source_was_edited_is_said`.
+
+## 737. Another directory's version.h
+
+From thirty desktop programs, configured and then built with fmake.
+
+**`-iquote` comes before every `-I`.** openbox has a `version.h` at its root, in
+`obt/` and in `obrender/`. `obt/` also holds a `signal.h`, so by section 700 it
+is searched for quoted includes only, as `-iquote`. That put it ahead of the
+root, and `openbox/screen.c` got `obt/version.h` for the root's. It stopped,
+since the name it wanted was not in there. Where both files define the name, the
+program builds with the wrong one and nothing says so. A directory that stood
+ahead of such a one, and has a header name in common with it, is passed as
+`-iquote` too, in its own place, beside the `-I` it had. The directories that
+fmake writes headers in stay ahead of both (section 623).
+
+Case `a_directory_searched_for_quotes_only_keeps_its_place`.

@@ -23454,6 +23454,19 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			vinfo(f"{_d}/ holds {', '.join(sorted(_shadow))}, a system "
 			      f"header's name, and nothing includes its headers with "
 			      f"<>: it is searched for \"...\" includes only")
+	# -iquote is searched before every -I, so such a directory went ahead of
+	# the ones before it: openbox's screen.c got obt/version.h for the
+	# "version.h" at the root. One that has a name in common with it goes
+	# there too, and keeps its -I for the rest (section 737).
+	_behind, _ahead = set(), []
+	for _i in range(len(kept_incdirs) - 1, -1, -1):
+		if base_incflags[_i].startswith("-iquote"):
+			_behind |= _under[kept_incdirs[_i]]
+		elif _behind & _under[kept_incdirs[_i]]:
+			_behind |= _under[kept_incdirs[_i]]
+			_ahead.append(_i)
+	for _i in _ahead:                   # the last first, so each index holds
+		base_incflags.insert(_i, "-iquote" + base_incflags[_i][2:])
 	# The same set `install_subpath' reads, recorded where it is known --
 	# and `[project] include-dirs' with it, which is NOT in `proj.incdirs':
 	# that set is what the include graph inferred, and a directory stated
@@ -23473,6 +23486,7 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# because a header nothing has walked to yet still has to be findable.
 	written_incdirs = (gen_dirs + ([UI_DIR] if ui_outs else [])
 	                   + ([SITU_DIR] if situ_outs else []))
+	_written_quotes = set()
 	for d in written_incdirs:
 		flag = "-I" + os.path.join(root, d) if d else "-I" + root
 		if flag not in base_incflags:
@@ -23485,7 +23499,12 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		if d:
 			quote = "-iquote" + os.path.join(root, d)
 			if quote not in base_incflags:
-				base_incflags.append(quote)
+				_tree = next((i for i, f in enumerate(base_incflags)
+				              if f.startswith("-iquote")
+				              and f not in _written_quotes),
+				             len(base_incflags))
+				base_incflags.insert(_tree, quote)
+				_written_quotes.add(quote)
 	# One list, both collections. These directories are include roots of
 	# fmake's own making -- it puts the -I there itself, for a header
 	# nothing has walked to yet -- and the include graph never sees them

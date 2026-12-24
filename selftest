@@ -4711,6 +4711,39 @@ def a_tree_header_named_like_a_system_one_does_not_answer_angle_brackets(t):
 
 
 @case
+def a_directory_searched_for_quotes_only_keeps_its_place(t):
+	"""Section 737. openbox has a version.h at its root, in obt/ and in
+	obrender/. obt/ holds a signal.h too, so it was made -iquote, which is
+	searched before every -I, and openbox/screen.c got obt's version.h for
+	the root's. Here both define the name, so it built, and was wrong."""
+	if not os.path.isfile("/usr/include/signal.h"):
+		raise Skip("no system signal.h")
+	t.write("version.h", "#define WHO 1\n")
+	t.write("obt/version.h", "#define WHO 2\n")
+	t.write("obt/signal.h", "int sig(void);\n")
+	t.write("obt/thing.h", "int thing(void);\n")
+	t.write("obt/thing.c", '#include "thing.h"\n#include "signal.h"\n'
+	        '#include "version.h"\nint sig(void){ return 0; }\n'
+	        "int thing(void){ return WHO; }\n")
+	t.write("app/main.c", '#include <signal.h>\n#include <stdio.h>\n'
+	        '#include "thing.h"\n#include "version.h"\n'
+	        'int main(void){ printf("%d %d %d\\n", WHO, thing(), SIGINT); '
+	        "return 0; }\n")
+	r = t.fmake("-v")
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and "is searched for" in out,
+	      f"obt/ is not for quotes only, so this proves nothing: {out}")
+	prog = os.path.basename(t.dir)
+	got = subprocess.run([os.path.join(t.dir, prog)], capture_output=True,
+	                     text=True).stdout.strip()
+	check(got == "1 2 2", f"another directory's version.h answered: {got!r}")
+	ej = t.fmake("--eject", "make").stdout
+	check(0 <= ej.find("-iquote.") < ej.find("-iquoteobt")
+	      or 0 <= ej.find("-iquote. ") < ej.find("obt "),
+	      f"the ejected Makefile has them the other way: {ej[-1500:]}")
+
+
+@case
 def a_directory_of_clashing_programs_names_them_with_their_files(t):
 	"""Section 699. re2c's test/codegen/c/loop_switch/ and
 	recursive_functions/ hold the same thirteen programs. Section 629 named
