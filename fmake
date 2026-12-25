@@ -6067,7 +6067,10 @@ def include_root_for(resolved, inc_name):
 		# sway's "../include/config.h", which its build writes in
 		# build/include: from there, up one and down again.
 		tail = inc_name[3:].replace("/", os.sep)
-		if resolved.endswith(os.sep + tail):
+		# With one part, as jgmenu's "../list.h", that is the file: no
+		# directory to go down into is named, and src/list.h went into
+		# every command as one.
+		if os.sep in tail and resolved.endswith(os.sep + tail):
 			return resolved[:-len(tail)] + tail.split(os.sep)[0]
 	cut = len(resolved) - len(inc_name)
 	on_boundary = (resolved.endswith(inc_name)
@@ -9942,6 +9945,7 @@ class Config:
 		# Whether this run compiled anything, and what it has said of the
 		# flags in the tree's Makefile, None where it has not looked.
 		self.compiled_some = False
+		self.unreached = ()     # sources no unit was made of yet
 		self.makefile_said = None
 		# Set by the build: whether a unit failed last time, was excused,
 		# and would fail the same way. See `excused_again'.
@@ -12514,6 +12518,8 @@ class MakefileReader:
 		self.known = {}         # a file name: whether it is there
 		self.patterns = None
 		self.said_by = {}       # a value: the file it was read from
+		self.walked = ()        # sources that the default goal compiles
+		self.or_else = set()    # files read where git has no answer
 		self.named = set()      # sources with a rule of their own
 		self.others = []        # Makefiles a recipe of this one goes on to
 		for name, text in (("CC", "cc"), ("CXX", "g++"), ("CPP", "$(CC) -E"),
@@ -12871,6 +12877,20 @@ class MakefileReader:
 		                 r"(?: *2> */dev/null)?", text)
 		if m:
 			return self.contents(m.group(1))
+		m = re.fullmatch(r"git [^|&;]*\|\| *cat ([\w./+-]+)", text)
+		if m:
+			# `git describe || cat VERSION', as sxhkd and bspwm have: the file
+			# in a release, and in a checkout a number that git works out.
+			said = self.contents(m.group(1))
+			if _MK_UNKNOWN in said:
+				return said
+			top = self.top
+			while not os.path.exists(os.path.join(top, ".git")):
+				if os.path.dirname(top) == top:
+					return said
+				top = os.path.dirname(top)
+			self.or_else.add(self.said_by[said])
+			return _MK_UNKNOWN
 		m = re.match(r"(?:sh -c ')?(uname(?: -[srm])?)\s*"
 		             r"(?:2>\s*/dev/null.*)?$", text)
 		return os.uname()[said[m.group(1)]] if (
@@ -13286,7 +13306,7 @@ class MakefileReader:
 			env[var] = self.value(var, None, 0)
 		sub = MakefileReader(self.root, at, {**self.given, **given}, env,
 		                     self.budget)
-		sub.said_by = self.said_by
+		sub.said_by, sub.or_else = self.said_by, self.or_else
 		if sub.read_default(name):
 			for rel, how in sub.commands(goals).items():
 				out.setdefault(rel, how)
@@ -13329,6 +13349,9 @@ _MK_DEFAULT_X86 = frozenset(("-fsigned-char", "-fno-unsigned-char"))
 _MK_DEFAULT_X86_64 = frozenset(("-mmmx", "-msse", "-msse2", "-mfpmath=sse",
                                 "-mcmodel=small"))
 # What a file either compiles without or does not.
+_MK_GNU_INLINE = re.compile(r"-ansi|-std=(?:gnu|c|iso9899:)(?:89|90|199409)")
+_MK_PLAIN_INLINE = re.compile(r"^(?![^\n]*\b(?:static|extern)\b)(?:[ \t]*\w[\w \t*]*)?"
+                              r"\b(?:inline|__inline(?:__)?)\b[^;{}#]*\(", re.M)
 _MK_DIALECT = ("-std", "-fpermissive", "-fms-extensions",
                "-fplan9-extensions", "-fchar8_t")
 # What only the system's headers read, and what nearly every Makefile passes.
@@ -13356,8 +13379,8 @@ def _mk_meanings(words):
 			out.pop("-D" + w[2:], None)
 		elif w.startswith("-include "):
 			out[w] = w
-		elif w.startswith("-std=") or w == "-ansi":
-			out["-std"] = w
+		elif w.startswith(("-std=", "--std=")) or w == "-ansi":
+			out["-std"] = w.replace("--", "-", 1)
 		elif _MK_MEANING.match(w):
 			m = _MK_MEANING.match(w)
 			name = m.group(2).replace("ffp-", "fp-")
@@ -13442,6 +13465,13 @@ class WrittenFlags:
 		self.dir = os.path.dirname(name)
 		self.top = os.path.realpath(root)
 		self.words, self.own = {"c": [], "cpp": []}, {}
+		self.other_std = set()
+
+	def other_standard(self, sources, langs=("c", "cpp")):
+		"""A target has a standard of its own: what the directory says is not
+        said of `sources', nor of any file here where they are not known."""
+		self.other_std |= {(lang, rel) for lang in langs
+		                   for rel in (sources or [None])}
 
 	def give(self, words, langs=("c", "cpp")):
 		for lang in langs:
@@ -13458,8 +13488,12 @@ class WrittenFlags:
 		lang = "c" if rel.endswith((".c", ".m")) else "cpp"
 		# Compiled for two targets, it has what both of them pass.
 		first, *more = list(self.own.get(rel, {}).values()) or [[]]
-		return self.words[lang] + [w for w in first
-		                           if all(w in m for m in more)]
+		words = self.words[lang] + [w for w in first
+		                            if all(w in m for m in more)]
+		stds = {tuple(w for w in m if "-std" in w) for m in (first, *more)}
+		if self.other_std & {(lang, rel), (lang, None)} or len(stds) > 1:
+			words = [w for w in words if "-std" not in w]
+		return words
 
 
 def _written_text(root, name):
@@ -13499,17 +13533,53 @@ def _cmake_commands(text):
 	return out
 
 
-def _cmake_condition(args, values):
-	"""True, False, or None where only a configure step can tell."""
-	words = [arg[0] for arg in args]
-	turned = words[:1] == ["NOT"]
-	if turned:
-		words = words[1:]
-	known = {**_CMAKE_PLATFORM.get(sys.platform, {}), "TRUE": True, "ON": True,
-	         "1": True, "FALSE": False, "OFF": False, "0": False}
-	if len(words) != 1 or words[0] not in known or words[0] in values:
+def _settled(words, said):
+	"""True, False, or None where only a configure step can tell, for a
+    condition of names, `not', `and' and `or'. `said' answers for a name."""
+	words = [w.lower() if w in ("NOT", "AND", "OR") else w for w in words]
+	if not words or "(" in words:
 		return None
-	return known[words[0]] != turned
+	if "or" in words or "and" in words:
+		by = "or" if "or" in words else "and"
+		at = words.index(by)
+		both = _settled(words[:at], said), _settled(words[at + 1:], said)
+		if (by == "or") in both:
+			return by == "or"
+		return None if None in both else by == "and"
+	if words[0] == "not":
+		got = _settled(words[1:], said)
+		return None if got is None else not got
+	return said(words[0]) if len(words) == 1 else None
+
+
+def _next_branch(before, now):
+	"""[whether this branch is taken, whether one is by now], of an if's
+    elif or else, where `before' is whether one above it was."""
+	taken = (False if before else now if before is False else
+	         False if now is False else None)
+	return [taken, True if before or taken else
+	        None if before is None or now is None else False]
+
+
+def _cmake_condition(args, values):
+	"""As `_settled'. An option is what the file says it is unless told."""
+	def said(name):
+		word = values.get(name, name)
+		if word.upper() in ("TRUE", "ON", "YES", "Y", "1"):
+			return True
+		if word.upper() in ("FALSE", "OFF", "NO", "N", "0", "IGNORE", ""):
+			return False
+		return None if name in values else \
+		    _CMAKE_PLATFORM.get(sys.platform, {}).get(name)
+	system = {"linux": "Linux", "darwin": "Darwin", "win32": "Windows"}.get(
+	    sys.platform)
+	words = [arg[0] for arg in args]
+	for i in range(len(words) - 2, 0, -1):
+		# The one comparison the machine answers: which system it is.
+		if words[i] == "STREQUAL" and system and \
+		        words[i - 1] in ("CMAKE_SYSTEM_NAME", "${CMAKE_SYSTEM_NAME}"):
+			words[i - 1:i + 2] = ["ON" if words[i + 1] == system else "OFF"]
+	return _settled(words, said)
 
 
 def _cmake_written(root, name="CMakeLists.txt", outer=None, values=None,
@@ -13557,14 +13627,8 @@ def _cmake_written(root, name="CMakeLists.txt", outer=None, values=None,
 			stack.append([command, taken, taken])
 			continue
 		if command in ("else", "elseif") and stack:
-			top = stack[-1]
-			# `before' is whether a branch above was taken.
-			before = top[2]
 			now = True if command == "else" else _cmake_condition(args, values)
-			top[1] = (False if before else now if before is False else
-			          False if now is False else None)
-			top[2] = (True if before or top[1] else
-			          None if before is None or now is None else False)
+			stack[-1][1:] = _next_branch(stack[-1][2], now)
 			continue
 		if command in _CMAKE_BLOCKS.values():
 			if stack:
@@ -13574,6 +13638,20 @@ def _cmake_written(root, name="CMakeLists.txt", outer=None, values=None,
 			continue
 		sure = all(taken for _, taken, _ in stack)
 		words = listed(args)
+		if command in ("set_target_properties", "set_property",
+		               "target_compile_features", "target_compile_options"):
+			langs = [lang for lang, own in (
+			    ("c", r"C_STANDARD|c_std_\d+|.*-std=(?!.*\+\+).*"),
+			    ("cpp", r"CXX_STANDARD|cxx_std_\d+|.*-std=.*\+\+.*"))
+			    if any(re.fullmatch(own, w, re.S) for w in words[1:])]
+			if langs and words[0] not in ("DIRECTORY", "GLOBAL"):
+				# set_property(TARGET a b PROPERTY ...), or a list of them.
+				of = words[:1] if command.startswith("target_") else \
+				    list(itertools.takewhile(
+				        lambda w: w not in ("PROPERTY", "PROPERTIES"),
+				        words[words[0] == "TARGET":]))
+				for name_ in of:
+					r.other_standard(targets.get(name_), langs)
 		if command in ("set", "unset", "list", "string", "option",
 		               "file", "get_filename_component"):
 			# What is set in a branch is known to be not known.
@@ -13592,7 +13670,10 @@ def _cmake_written(root, name="CMakeLists.txt", outer=None, values=None,
 			elif sure and command == "list" and words[:1] == ["APPEND"]:
 				value = ";".join(w for w in (values.get(var, ""), *words[2:])
 				                 if w)
-			elif command == "option" or command == "unset":
+			elif command == "option" and sure:
+				# One that is set already keeps what it has.
+				value = values.get(var, words[2] if len(words) > 2 else "OFF")
+			elif command == "unset":
 				values.pop(var, None)
 				continue
 			elif command in ("file", "list") and var in values and words[0] in (
@@ -13777,17 +13858,44 @@ def _meson_written(root, name="meson.build", outer=None, values=None,
 	if outer:
 		r.words = outer.words
 		r.files += [f for f in outer.files if f not in r.files]
-	depth = 0
+	if not outer:
+		options = _written_text(root, "meson.options") or \
+		    _written_text(root, "meson_options.txt") or ""
+		for st in _meson_statements(options):
+			if st[:2] == ["option", "("] and isinstance(st[2], tuple):
+				value = dict(_meson_arguments(st[2:-1])).get("value", [])
+				if value in (["true"], ["false"]):
+					values["option " + st[2][0]] = value
+
+	def condition(words):
+		out = []
+		for w in words:
+			if out[-2:] == ["get_option", "("] and isinstance(w, tuple):
+				out[-2:] = ["option " + w[0]]
+			elif w != ")" or not out or not out[-1].startswith("option "):
+				out.append(w if isinstance(w, str) else "'")
+		return _settled(out, lambda name: {
+		    "true": True, "false": False}.get(
+		        (values.get(name) or [name])[0]
+		        if len(values.get(name) or [name]) == 1 else name))
+	stack = []
 	for st in _meson_statements(text):
 		first = st[0]
 		if first in ("if", "foreach"):
-			depth += 1
+			taken = condition(st[1:]) if first == "if" else None
+			stack.append([taken, taken])
+			continue
+		if first in ("elif", "else") and stack:
+			now = True if first == "else" else condition(st[1:])
+			stack[-1] = _next_branch(stack[-1][1], now)
 			continue
 		if first in ("endif", "endforeach"):
-			depth -= 1
+			if stack:
+				stack.pop()
 			continue
-		if first in ("elif", "else") or not isinstance(first, str):
+		if not isinstance(first, str) or any(t is False for t, _ in stack):
 			continue
+		depth = sum(t is None for t, _ in stack)
 		if len(st) > 2 and st[1] in ("=", "+="):
 			if depth:
 				# Whether it is so is for the condition to say.
@@ -13803,6 +13911,9 @@ def _meson_written(root, name="meson.build", outer=None, values=None,
 			    + got
 			st = rest
 			first = st[0]
+		if depth and any(isinstance(w, tuple) and re.match(r"c(pp)?_std=", w[0])
+		                 for w in st):
+			r.other_standard(None)
 		if depth or len(st) < 3 or st[1] != "(" or not isinstance(first, str):
 			continue
 		end = len(st) - st[::-1].index(")") - 1 if ")" in st else len(st)
@@ -13826,6 +13937,10 @@ def _meson_written(root, name="meson.build", outer=None, values=None,
 		               "shared_library", "both_libraries", "shared_module"):
 			sources = plain[1:] + _meson_words(named.get("sources", []), values)
 			sources = [w[1:] if os.path.isabs(w) else r.rel(w) for w in sources]
+			for w in _meson_words(named.get("override_options", []), values):
+				lang, _, std = w.partition("_std=")
+				if lang in r.words and std:
+					r.other_standard(sources, (lang,))
 			for key, ends in (("c_args", (".c",)),
 			                  ("cpp_args", (".cpp", ".cc", ".cxx"))):
 				r.give_target(plain[0] if plain else "",
@@ -13899,7 +14014,10 @@ def written_commands(root, rels):
 			own.setdefault(rel, []).append(r)
 	near = {r.dir: r for r in readers}
 	for rel in rels:
-		if len(own.get(rel, ())) == 1:
+		# One that names a file of another directory, as tint2conf does with
+		# half of tint2, says how its own program has it and no more.
+		if len(own.get(rel, ())) == 1 and (
+		        not own[rel][0].dir or rel.startswith(own[rel][0].dir + "/")):
 			out[rel] = own[rel][0], own[rel][0].of(rel)
 			continue
 		d = os.path.dirname(rel)
@@ -13907,6 +14025,14 @@ def written_commands(root, rels):
 			d = os.path.dirname(d)
 		if d in near:
 			out[rel] = near[d], near[d].of(rel)
+			# A target above whose files are not known may have this one.
+			lang = "c" if rel.endswith((".c", ".m")) else "cpp"
+			while d and rel not in own:
+				d = os.path.dirname(d)
+				if d in near and (lang, None) in near[d].other_std:
+					out[rel] = out[rel][0], [w for w in out[rel][1]
+					                          if "-std" not in w]
+					break
 	return out
 
 
@@ -13939,6 +14065,7 @@ def makefile_commands(root, rels):
 		if not got:
 			return
 		r, commands = got
+		r.walked = commands.keys()
 		for rel, how in commands.items():
 			# A directory's own Makefile speaks for the directory: zstd's
 			# fuzzers compile its library too, with asserts of their own.
@@ -14032,7 +14159,37 @@ def _mk_place(root, r, key, flag):
 	return r.files[0]
 
 
-def makefile_missing(units, cfg, incflags, root, failed=()):
+def plain_inlines(absent, root, srcs):
+	"""[(function, file:line)] of those of `absent' that a C file here defines
+    as `inline' and nothing more.
+
+    iotop compiles without an error and has a hundred of its own functions
+    undefined, over advice to name a library for them.
+    """
+	out = []
+	for rel in sorted(srcs):
+		if not rel.endswith(".c"):
+			continue
+		try:
+			with open(os.path.join(root, rel), errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			continue
+		if "inline" not in text:
+			continue
+		text = strip_comments(text)[0]
+		for m in _MK_PLAIN_INLINE.finditer(text):
+			name = re.search(r"(\w+)\s*\($", m.group(0))
+			# A definition: a declaration of it as `extern' puts it there.
+			if name and name.group(1) in absent and re.match(
+			        r"[^;{]*\{", text[m.end():]):
+				at = m.start(0) + name.start(1)
+				out.append((name.group(1),
+				            f"{rel}:{text.count(chr(10), 0, at) + 1}"))
+	return out
+
+
+def makefile_missing(units, cfg, incflags, root, failed=(), unreached=()):
 	"""What this tree's Makefile compiles with and this build does not.
 
     [(flag, place, [sources], whether that is all it can matter to, the
@@ -14047,7 +14204,15 @@ def makefile_missing(units, cfg, incflags, root, failed=()):
 	         and not u.lang.resource and not u.prebuilt
 	         and u.rel.endswith(_MK_SOURCE)
 	         and not u.rel.startswith(STATE_DIR + os.sep)]
-	theirs = makefile_commands(root, {u.rel for u in units})
+	theirs = makefile_commands(root, {u.rel for u in units} | set(unreached))
+	# What a build that failed had not come to: qiv's CURSOR is read by a
+	# file that nothing asks for until main.c compiles. Only what the default
+	# goal compiles, and not a file that a rule of it would do for.
+	have = {u.rel for u in units}
+	for rel in unreached:
+		r, _words = theirs.get(rel, (None, None))
+		if rel not in have and rel in getattr(r, "walked", ()):
+			units.append(Unit(rel, root, "", {}))
 	if not theirs:
 		return []
 	texts, headers, stands = {}, {}, {}
@@ -14069,6 +14234,14 @@ def makefile_missing(units, cfg, incflags, root, failed=()):
 			    r"(?m)^[ \t]*#[ \t]*(?:define|undef)[ \t]+\w+", "",
 			    strip_comments(kept[0])[0])))
 		return name in kept[1]
+
+	def emits(rel):
+		"""Whether a function here is `inline' and nothing more. Before C99
+        that one is in the object, and since then it is not: iotop's compile
+        without a word and nothing of them links."""
+		reads(rel, "")
+		return "inline" in texts[rel][0] and bool(
+		    _MK_PLAIN_INLINE.search(strip_comments(texts[rel][0])[0]))
 
 	def own_headers(u):
 		if u.rel not in headers:
@@ -14115,7 +14288,9 @@ def makefile_missing(units, cfg, incflags, root, failed=()):
 			flag = flag.replace(r.top, _MK_UNKNOWN)
 			if key in mine or _MK_UNKNOWN in key or flag in anyway:
 				continue
-			if key in _MK_DIALECT and u.rel not in failed:
+			if key in _MK_DIALECT and u.rel not in failed and not (
+			        _MK_GNU_INLINE.fullmatch(flag) and not u.cxx
+			        and any(emits(h) for h in (u.rel, *own_headers(u)))):
 				continue
 			if key.startswith("-D"):
 				name = key[2:]
@@ -14157,6 +14332,9 @@ def makefile_missing(units, cfg, incflags, root, failed=()):
 			at = r.said_by.get(value.strip('"'))
 			if at and value.strip('"'):
 				paste = flag.replace(value.strip('"'), f"$file({at})")
+			or_else = getattr(r, "or_else", ())
+			if value.strip('"') == _MK_UNKNOWN and len(or_else) == 1:
+				paste = flag.replace(_MK_UNKNOWN, f"$file({min(or_else)})")
 		place = _mk_place(root, r, key, flag)
 		if _MK_UNKNOWN in flag and isinstance(r, WrittenFlags) \
 		        and ":" in place:
@@ -14313,6 +14491,43 @@ def _qmake_define(name, line, text):
 	return f'{name}="{value}"' if "\\" in m.group(1) else f"{name}={value}"
 
 
+def _meson_text(expr, text, first, deep=0):
+	"""What an expression of a meson.build is where that is text, or None: a
+    string, the project's name or version, one of those in a format, or a
+    variable of one.
+
+    sway and what grew up beside it write `version = '"@0@"'.format(
+    meson.project_version())', and put a branch and a commit in it only in an
+    `if git.found()'. A release has the first, and so may any other build.
+    """
+	expr = expr.strip()
+	if deep > 4:
+		return None
+	m = re.fullmatch(r"'([^'\\]*)'(?:\.format\((.*)\))?", expr)
+	if m:
+		if m.group(2) is None:
+			return m.group(1)
+		fill = _meson_text(m.group(2), text, first, deep + 1)
+		return None if fill is None or "@1@" in m.group(1) \
+		    else m.group(1).replace("@0@", fill)
+	m = re.fullmatch(r"meson\.project_(name|version)\(\)", expr)
+	if m:
+		m = re.search(r"\bproject\s*\(\s*'([^'\n]+)'" if m.group(1) == "name" else
+		              r"\bproject\s*\([^)]*?\bversion\s*:\s*'([^'\n]+)'", first)
+		return m and m.group(1)
+	if not re.fullmatch(r"[A-Za-z_]\w*", expr):
+		return None
+	set_at = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(
+	    r"^([ \t]*)" + expr + r"[ \t]*\+?=[ \t]*(.*?)[ \t]*(?:#.*)?$", text, re.M)]
+	plain = [value for _at, indent, value in set_at if not indent]
+	for at, indent, _value in set_at:
+		opened = re.findall(r"^if\b.*$", text[:at], re.M)
+		if indent and not (opened and "git" in opened[-1]):
+			return None
+	return _meson_text(plain[0], text, first, deep + 1) \
+	    if len(plain) == 1 else None
+
+
 def _fixed_define(name, place, line, root):
 	"""`NAME=value' where the build file's line settles the value, or None.
 
@@ -14374,10 +14589,10 @@ def _fixed_define(name, place, line, root):
 			        else m.group(2)
 			if value.startswith("meson.project_version("):
 				value = version or ""
-			elif re.fullmatch(r"'[^']*'", value):
-				value = value[1:-1]
 			elif not re.fullmatch(r"\d+", value):
-				return None
+				value = _meson_text(value, text, first)
+				if value is None:
+					return None
 			value = f'"{value}"' if m.group(1) else value
 		else:
 			m = re.search(r"'-D" + re.escape(name) + r"=([^']*)'(.*)", line)
@@ -14385,10 +14600,12 @@ def _fixed_define(name, place, line, root):
 				return None
 			value = m.group(1).replace("\\", "")
 			if "@0@" in value:
-				if not version or not m.group(2).startswith(
-				        ".format(meson.project_version())"):
+				of = re.match(r"\.format\(\s*(\w+|meson\.project_\w+\(\))\s*\)",
+				              m.group(2))
+				fill = of and _meson_text(of.group(1), text, first)
+				if not fill:
 					return None
-				value = value.replace("@0@", version)
+				value = value.replace("@0@", fill)
 	else:
 		m = re.search((r"(?:(?<![\w{($])|-D)" if cmake else r"-D[ \t]*[\"']?")
 		              + re.escape(name) + "=", line)
@@ -16648,7 +16865,8 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			     f"[{', '.join(toml_text(d) for d in _more)}] in {CONF_FILE}")
 		_told_of = {d.partition("=")[0] for d in _more}
 		cfg.makefile_said = [m for m in makefile_missing(
-		    units, cfg, incflags, root, {u.rel for u, _e in failures})
+		    units, cfg, incflags, root, {u.rel for u, _e in failures},
+		    cfg.unreached)
 		    if m[0][2:].partition("=")[0] not in _told_of]
 		say_makefile_missing(cfg.makefile_said)
 		# One line for all of them. A vendored library with its own include
@@ -26417,6 +26635,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		               + [tpools[n][r] for n in sorted(tpools)
 		                  for r in sorted(tpools[n])
 		                  if tpools[n][r].variant])
+		cfg.unreached = [rel for rel in srcs if rel not in units
+		                 and rel.endswith(_MK_SOURCE)]
 		compile_units(built_units,
 		              cfg, cache, root, incflags, jobs, args.dry_run,
 		              broken, tree_headers=hdrs, quiet=args.quiet,
@@ -28198,7 +28418,8 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# reader who has decided against one is not told again by every edit.
 	# --explain is asked, and always answers.
 	if (not args.dry_run and not args.quiet and cfg.makefile_said is None
-	        and (cfg.compiled_some or args.explain or args.eject)):
+	        and (cfg.compiled_some or args.explain or args.eject
+	             or "makefile-flags" not in cache.data)):
 		_said = cache.data.setdefault("makefile-flags", {})
 		_found = makefile_missing(built_units, cfg, incflags, root)
 		if (args.explain or args.eject
@@ -29186,6 +29407,10 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 		bad_guess.clear()
 		excused.clear()
 	# Past the save further up, as `not_built' is, and for the same reason.
+	if failed:
+		# What the Makefile passes was said before the link, and may be why
+		# it failed: iotop's -std=gnu90. Said again until it links.
+		cache.data.pop("makefile-flags", None)
 	cache.save()
 
 	# After the build, and only if the build produced them. A test binary
@@ -29578,6 +29803,14 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 			# Every failure here was rustc's, and rustc has already said
 			# what was wrong in its own words.
 			pass
+		elif _plain := plain_inlines(_absent, root, srcs):
+			_phead, _prest = capped(_plain, 4)
+			note(f"{', '.join(f'{n} ({at})' for n, at in _phead)}"
+			     + (f" and {_prest} more" if _prest else "")
+			     + f" {'is' if len(_plain) == 1 else 'are'} `inline' and not "
+			       f"`static', which C puts in no object since C99")
+			note(f'[project] std = "gnu90" in {CONF_FILE} is for a tree '
+			     f"written before that; or `static inline' in the source")
 		elif blamed_generated:
 			# The remedy is upstream of the link. fmake generates that
 			# output from a header in this tree, so a class it cannot see

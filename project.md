@@ -789,6 +789,7 @@ that had been green about nothing for five commits ·
 [737. Another directory's version.h](#737-another-directorys-versionh)
 [738. Translations only the build embeds](#738-translations-only-the-build-embeds)
 [739. The flags of the tree's own Makefile](#739-the-flags-of-the-trees-own-makefile)
+[740. Whether what fmake prints is what builds it](#740-whether-what-fmake-prints-is-what-builds-it)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -53189,7 +53190,8 @@ path or a library. `-f` and `-m` by a list of those that have a meaning
 (`_MK_MEANING`). A macro only where the code of a source, or of a header of the
 tree that it includes, has the name, other than to define it. `_GNU_SOURCE` and
 its like, and `-std`, only for a file that did not compile: where one is missed
-the compiler says so.
+the compiler says so. **Not C89 and C90**, which are said wherever a function is
+`inline` and nothing more: section 740 has why.
 
 **A directory that meson or cmake configured** has the exact commands in
 `compile_commands.json`. They were read for a failing build only (section 723),
@@ -53197,12 +53199,20 @@ and are compared in the same way now.
 
 **A `CMakeLists.txt`, `meson.build` or qmake file nobody has configured** is read
 for the sources that no Makefile and no configured directory speaks for
-(`written_commands`). Nearly all in them hangs on what a configure step would
+(`written_commands`). Much in them hangs on what a configure step would
 find, so only what stands outside every condition, loop and function is
-taken, and what an option or a probe decides is not guessed at. That leaves the
+taken, or in one that the files settle: **an option is what they declare it to
+be**, as it is for whoever configures the tree and says nothing, and what a
+probe decides is not guessed at. That leaves the
 project's own definitions and options, a target's for its sources, the variables
 that have one text, and the directories and files that are gone to by name. A
-condition is answered for the platform alone (`if(MSVC) ... else()`). 
+condition is answered for the platform (`if(MSVC) ... else()`,
+`CMAKE_SYSTEM_NAME STREQUAL`) and for options (`_settled`, three-valued). A
+directory's file that lists a source of another directory does not speak for that
+source: tint2conf compiles half of tint2 again with macros of its own.
+Where a target asks for a standard of its own (mbedtls' tests, C11 in a C99
+tree), the directory's is not said of its files, nor of any file there if the
+target's files are not known (`other_standard`).
 **A source that is compiled more than once has what every compile of it passes**,
 in all of the readers (`_mk_shared`). libtomcrypt's `aes_enc.o` is `aes.c` with a
 macro that takes half of it out. Offered for the file, it would break the other.
@@ -53220,6 +53230,9 @@ programs and 528 sources, foot, dav1d, taglib and brotli among them: 650 flags
 read and none wrong. 1577 are not seen, as a probe or an option decides them or
 cmake and meson add them on their own: of brotli, json-c and snappy nothing is
 reported. Whoever wants those configures the tree, and has them exactly.
+With options answered, nine programs, mbedtls, sway, libuv, libinput and tint2
+among them, are 1,216 sources: 2,448 flags right and none wrong. The first try had
+100 wrong ones in two of the nine, which are the two rules above.
 
 Built bare with it, qiv is told its 25 flags at once, Lua `LUA_USE_LINUX`, without
 which it builds and cannot load a module, and mg `HAVE_PTY_H`, for a missing
@@ -53231,3 +53244,44 @@ Cases `flags_the_makefile_passes_are_reported`,
 `flags_of_a_build_file_nobody_configured_are_reported`,
 `a_source_compiled_twice_has_the_flags_of_both` and
 `a_failing_build_is_told_all_the_makefile_passes`.
+
+## 740. Whether what fmake prints is what builds it
+
+`tool/archive_sweep.py --paste` builds a released program bare, writes the
+`[project]` lines that fmake printed into `fmake.toml`, and builds again, until
+it builds or nothing new is printed. Whether an advice is true was asked before;
+whether a reader who follows it gets the program was not.
+
+Of 41 released programs from Debian's archive, 4 build bare, 13 after one paste,
+and none needs a second (2026-12-25). Of the other 24, 16 stop at a header that
+their own build writes, `config.h` or a version; jq and fnott at a submodule that
+the archive leaves out; imv at two backends of which its meson.build takes one;
+and cava, herbstluftwm, jgmenu, redshift and tmux at a macro whose value their
+build computes.
+
+What it found, each in a program that was new here:
+
+- **Two answers for one macro.** sxhkd and bspwm have `$(shell git describe ||
+  cat VERSION)`. One line said `$file(VERSION)` and the next `VERSION=...`. In a
+  release, with no `.git` above it, the file is what make gets; in a checkout the
+  number is git's, and the file is what is offered.
+- **sway's version idiom**, a variable with the project's version that only an
+  `if git.found()` changes, is answered from the version, and clipit's
+  `GETTEXT_PACKAGE` from `meson.project_name()` (`_meson_text`).
+- **A build that failed had not come to every file.** qiv's `event.c` wants a
+  macro and is asked for only once `main.c` compiles. The files that the default
+  goal compiles are read too, so one paste is enough.
+- **C90's `inline`.** iotop compiled and did not link, and was told to name a
+  library for its own functions. Since C99 a function that is `inline` and
+  neither `static` nor `extern` is in no object. The link error names the
+  functions with their lines, and `std = "gnu90"` (`plain_inlines`), whatever the
+  Makefile says: iotop's decides it by a probe.
+- **A header on the include path.** jgmenu has a stale file that asks for
+  "../list.h". What was left of `src/list.h` without that text was `src/list.h`,
+  and it went into every command as a directory.
+
+Cases `a_version_that_git_or_a_file_gives_is_offered_from_the_file`,
+`a_failing_build_is_told_of_the_files_it_had_not_reached`,
+`a_dialect_that_decides_what_links_is_reported`,
+`a_header_is_never_an_include_directory` and two rows of
+`a_define_the_build_fixes_is_given_with_its_value`.
