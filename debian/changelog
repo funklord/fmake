@@ -1,3 +1,12 @@
+fmake (1.01-028) unstable; urgency=medium
+
+  * Report the flags of a CMakeLists.txt, meson.build or qmake file that
+    nobody has configured, as those of a Makefile are.
+  * Where a source is compiled more than once, report only the flags that
+    every compile of it has.
+
+ -- Nabeel Sowan <nabeel@vibes.se>  Fri, 25 Dec 2026 15:59:21 +0100
+
 fmake (1.01-027) unstable; urgency=medium
 
   * Report the flags that the tree's own Makefile passes, and this build does
