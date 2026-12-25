@@ -51074,6 +51074,15 @@ c.o: c.c
 	check("-DYES   lib/Makefile:8" in out, f"nor where it stands: {out}")
 	check("-DNOT" not in out, f"a condition nobody can tell: {out}")
 
+	# A value for each directory is a value for neither project.
+	t.write("lib/Makefile", "c.o: c.c\n\t$(CC) -DPICK=8 -c $< -o $@\n")
+	t.write("lib/c.c", "#ifdef PICK\n#endif\nint c(void) { return 1; }\n")
+	r = t.fmake("--explain")
+	out = r.stdout + r.stderr
+	check("-DPICK=7   Makefile:4, for b.c" in out
+	      and "-DPICK=8   lib/Makefile:2, for lib/c.c" in out
+	      and "[project]" not in out, f"both for the project: {out}")
+
 
 @case
 def a_failing_build_is_told_all_the_makefile_passes(t):

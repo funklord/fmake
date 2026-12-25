@@ -184,7 +184,7 @@ if os.name == "nt":
 # Paths & constants
 # ---------------------------------------------------------------------------
 
-VERSION     = "1.01-026"
+VERSION     = "1.01-027"
 AUTHOR      = "Nabeel Sowan <nabeel@vibes.se>"
 LICENCE     = "GPL-3.0-or-later"
 # Attribution, and it is a different thing from the licence beside it:
@@ -13487,17 +13487,25 @@ def _mk_is_ejected(root, name):
 
 def _mk_place(root, r, key, flag):
 	"""`Makefile:12', or the file alone where the flag is put together."""
-	pat = re.compile(r"-D[ \t]*[\"']?" + re.escape(key[2:]) + r"\b"
-	                 if key.startswith("-D") else
-	                 r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])")
+	exact = re.compile(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])")
+	named = re.compile(r"-D[ \t]*[\"']?" + re.escape(key[2:]) + r"\b") \
+	    if key.startswith("-D") else None
+	first = None
 	for name in (*r.files, *r.others) if isinstance(r, MakefileReader) else ():
 		try:
 			with open(os.path.join(root, name), errors="replace") as fh:
 				for n, line in enumerate(fh, 1):
-					if not line.lstrip().startswith("#") and pat.search(line):
+					if line.lstrip().startswith("#"):
+						continue
+					if exact.search(line):
 						return f"{name}:{n}"
+					# Another value of it may stand in an earlier file.
+					if named and first is None and named.search(line):
+						first = f"{name}:{n}"
 		except OSError:
 			continue
+	if first:
+		return first
 	return r.files[0]
 
 
@@ -13613,9 +13621,12 @@ def makefile_missing(units, cfg, incflags, root, failed=()):
 		    and (not key.startswith("-D") or any(
 		        reads(h, key[2:]) for h in (u.rel, *own_headers(u))))
 		    for u in units)
-		if key == "-std":
-			whole = len({k[1] for k in found if k[0] == "-std"}) == 1 \
-			    and len({u.cxx for u in units}) == 1
+		# Two values of one macro are for the files that each was given to:
+		# diskcfgd's tests have paths of their own.
+		if len({f for k, f in found if k == key}) > 1:
+			whole = False
+		elif key == "-std":
+			whole = len({u.cxx for u in units}) == 1
 		paste = flag
 		if key.startswith("-D"):
 			# The number lives in one file, and goes on living there.
