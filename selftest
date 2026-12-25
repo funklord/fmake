@@ -50955,6 +50955,160 @@ def a_function_the_trees_own_header_guards_names_the_macro(t):
 
 
 @case
+def flags_the_makefile_passes_are_reported(t):
+	"""hembygd's Makefile had -ffp-contract=off and its fmake.toml had not:
+	the program built, and two builds of one commit disagreed."""
+	t.write("src/a.c", '#include <stdio.h>\n#include "b.h"\n'
+	        "int main(void) {\n#ifdef FANCY\n\tputs(\"fancy\");\n#endif\n"
+	        "\treturn b() - 3; /* UNUSED */ }\n")
+	t.write("src/b.h", "#ifndef DEPTH\n#define DEPTH 3\n#endif\nint b(void);\n")
+	t.write("src/b.c", '#include "b.h"\nint b(void) { return DEPTH; }\n')
+	t.write("Makefile", """
+SHELL_RAN := $(shell touch ran)
+OPT ?= -O3
+CFLAGS += $(OPT) -Wall -fno-common -fno-exceptions -ffp-contract=off -DUNUSED \\
+	-DFANCY=1
+ifdef DEBUG
+CFLAGS += -DDEPTH=5
+endif
+OBJ = $(patsubst src/%.c,o/%.o,$(wildcard src/*.c))
+all: prog
+o/%.o: src/%.c
+	@mkdir -p o
+	$(CC) $(CFLAGS) -c -o $@ $<
+prog: $(OBJ)
+	$(CC) -o $@ $^
+odd: src/a.c
+	$(CC) -fwrapv -o $@ $<
+""")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0, f"it does not build: {out}")
+	check("Makefile passes 2 flags that this build does not" in out
+	      and "-ffp-contract=off   Makefile:3" in out
+	      and "-DFANCY=1   Makefile:4" in out, f"not reported: {out}")
+	check("[project] defines = ['FANCY=1'], cflags = ['-ffp-contract=off'] "
+	      "in fmake.toml" in out, f"nothing to paste: {out}")
+	for inert in ("UNUSED", "-O3", "-Wall", "DEPTH", "-fwrapv",
+	              "-fno-exceptions", "-fno-common"):
+		check(inert not in out, f"{inert} is noise: {out}")
+	check(not os.path.exists(os.path.join(t.dir, "ran")), "a command of the Makefile's was run")
+
+	# Said once, and again only for a flag that is new.
+	t.write("src/b.c", '#include "b.h"\nint b(void) { return DEPTH + 0; }\n')
+	r = t.fmake()
+	check("CC  src/b.c" in r.stdout + r.stderr
+	      and "Makefile passes" not in r.stdout + r.stderr,
+	      f"said at every edit: {r.stdout}{r.stderr}")
+	r = t.fmake("--explain")
+	check("passes 2 flags" in r.stdout + r.stderr,
+	      f"--explain does not say it: {r.stdout}{r.stderr}")
+
+	t.write("fmake.toml", "[project]\ndefines = ['FANCY=1']\n"
+	        "cflags = ['-ffp-contract=off']\n")
+	r = t.fmake("--explain")
+	check("Makefile passes" not in r.stdout + r.stderr,
+	      f"what is passed is still reported: {r.stdout}{r.stderr}")
+
+
+@case
+def flags_a_configured_directory_passes_are_reported(t):
+	"""meson writes the commands down, and only a failing build asked."""
+	t.write("src/a.c", "#ifdef WITH_IT\n#endif\n"
+	        "int main(void) { return 0; }\n")
+	t.write("meson.build", "project('a', 'c')\n")
+	t.write("build/meson-private/coredata.dat", "")
+	t.write("build/meson-info/meson-info.json", "{}")
+	t.write("build/compile_commands.json", json.dumps([{
+	    "directory": os.path.join(t.dir, "build"), "file": "../src/a.c",
+	    "command": "cc -Ia.p -I. -O0 -g -D_FILE_OFFSET_BITS=64 -DWITH_IT=1 "
+	               "-fwrapv -o a.o -c ../src/a.c"}]))
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check(r.returncode == 0 and "build/compile_commands.json passes 2 flags"
+	      in out and "defines = ['WITH_IT=1'], cflags = ['-fwrapv']" in out,
+	      f"not reported: {out}")
+
+
+@case
+def a_flag_the_makefile_gives_one_file_names_it(t):
+	"""Conditions, a target's own variable, a make in a directory, and a
+	value only running something can tell."""
+	t.write("a.c", "int b(void); int c(void);\n#ifdef PICK\n#endif\n"
+	        "int main(void) { return b() + c(); }\n")
+	t.write("b.c", "#ifdef PICK\n#define N 0\n#else\n#define N 0L\n#endif\n"
+	        "int b(void) { return N; }\n")
+	t.write("lib/c.c", "#ifndef STAMP\n#define STAMP 0\n#endif\n#ifdef NOT\n"
+	        "#endif\n#if LINUX + YES\n#endif\nint c(void) { return 0; }\n")
+	t.write("Makefile", """
+export LINUX_FLAG = -DLINUX
+.PHONY: all
+all: prog
+b.o: CPPFLAGS += -DPICK=7
+prog: a.o b.o libc
+	$(CC) -o $@ a.o b.o lib/c.o
+libc:
+	for d in lib; do $(MAKE) -C $$d EXTRA=-DSTAMP=`date +%s` || exit 1; done
+""")
+	t.write("lib/Makefile", """
+ifeq ($(shell some-command),yes)
+MORE = -DNOT
+else ifneq (,$(findstring x,xyz))
+MORE = -DNOT
+endif
+ifeq (a,b)
+else ifneq (,$(findstring x,xyz))
+FLAGS = -DYES
+endif
+c.o: c.c
+	$(CC) $(FLAGS) $(MORE) $(LINUX_FLAG) $(EXTRA) -c $< -o $@
+""")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("-DPICK=7   Makefile:4, for b.c" in out,
+	      f"the file is not named: {out}")
+	check("@define NAME=value" in out, f"nor how to give one file it: {out}")
+	check("-DSTAMP=...   Makefile:8; the value is computed there" in out,
+	      f"the make in lib/ was not followed: {out}")
+	check("-DLINUX" in out, f"nor what is exported to it: {out}")
+	check("-DYES   lib/Makefile:8" in out, f"nor where it stands: {out}")
+	check("-DNOT" not in out, f"a condition nobody can tell: {out}")
+
+
+@case
+def a_failing_build_is_told_all_the_makefile_passes(t):
+	"""qiv stopped on one macro after another, a build for each."""
+	t.write("VERSION", "1.02\n")
+	t.write("a.c", "#include <stdio.h>\nint main(void)\n"
+	        "{\n\tputs(FONT VER);\n#if CENTER\n\treturn 0;\n#endif\n"
+	        "\treturn SIZE - 1;\n}\n")
+	t.write("Makefile", """
+ifeq ($(origin CC),default)
+CC = gcc
+endif
+FONT = "Mono 9"
+DEFINES = -DFONT='$(FONT)' $(patsubst %,-D%=1, CENTER SIZE)
+DEFINES += -DVER=\\"$(shell cat VERSION)\\"
+OBJS = a.o
+all: a
+a: $(OBJS)
+$(OBJS): %.o: %.c Makefile
+	$(CC) -c -std=c99 $(DEFINES) $< -o $@
+""")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	want = ("[project] defines = ['FONT=\"Mono 9\"', 'CENTER=1', 'SIZE=1', "
+	        "'VER=\"$file(VERSION)\"'], "
+	        "std = \"c99\" in fmake.toml passes them here")
+	check(r.returncode != 0 and want in out, f"not all at once: {out}")
+	t.write("fmake.toml", "[project]\n" + want[10:want.index(" in fmake")]
+	        .replace("], std", "]\nstd") + "\n")
+	r = t.fmake()
+	check(r.returncode == 0,
+	      f"the advice does not build it: {r.stdout}{r.stderr}")
+
+
+@case
 def a_helper_of_tests_not_built_is_not_unreached(t):
 	"""A bare build holds the tests back, and then said of their helpers
 	that nothing reaches them."""

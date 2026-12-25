@@ -788,6 +788,7 @@ that had been green about nothing for five commits ·
 [736. A form that another build had read](#736-a-form-that-another-build-had-read)
 [737. Another directory's version.h](#737-another-directorys-versionh)
 [738. Translations only the build embeds](#738-translations-only-the-build-embeds)
+[739. The flags of the tree's own Makefile](#739-the-flags-of-the-trees-own-makefile)
 
 If you read one section, read §3: everything else follows from it. If you read
 two, read §14, which is where the design was checked against itself and lost
@@ -2744,30 +2745,14 @@ rather than code, and one lesson about testing.
   read back into the freshness key, the same bargain the compile side
   makes. `depends` stays for the ones that cannot -- flex cannot, and a
   shell script only can if somebody makes it.
-- **A tree's existing build file names flags fmake does not, and nothing
-  compares them.** Raised as a wish by hembygd 2026-09-07 -- "a way to say
-  these flags are load-bearing, refuse to build without them" -- and worth
-  recording with the measurement they did not have and §185 does. Their
-  Makefile carried `-ffp-contract=off`; their `fmake.toml` carried no
-  flags at all; so fmake compiled that tree with FMA fusion permitted, and
-  nothing could complain, because the flag's absence is invisible until a
-  world hash disagrees between two builds of one commit.
-
-  **A tool cannot refuse a flag nobody wrote down**, so the wish as stated
-  has no implementation. What it points at does: the tree already declared
-  those flags, in the Makefile fmake was replacing. Reading a `CFLAGS`
-  or `CXXFLAGS` assignment out of an existing build file and reporting
-  what fmake is not passing would turn the README's *diff the flags first*
-  from advice into a report, at adoption time, which is the one moment a
-  reader is looking.
-
-  **The cost is that it is a heuristic about somebody else's file.** A
-  Makefile can compute its flags, name them per target, or inherit them,
-  and a report that is wrong about that is worse than none -- it would be
-  a false finding in the exact place fmake asks to be trusted. Two of the
-  three flags in hembygd's case were also genuinely inert, so a naive diff
-  would have led with noise and buried the one that mattered. Whether that
-  trade is worth making is the copyright holder's, not a session's.
+- ~~**A tree's existing build file names flags fmake does not, and nothing
+  compares them.**~~ Raised by hembygd 2026-09-07, whose Makefile had
+  `-ffp-contract=off` and whose `fmake.toml` had not: a world hash disagreed
+  between two builds of one commit, and nothing could complain. Settled by the
+  copyright holder 2026-12-25: *"read the Makefile's flags and report them"*.
+  Section 739 has what is read, and what is left out for the reason this entry
+  gave against it: a report that is wrong is worse than none, and two of
+  hembygd's three flags changed nothing.
 
 - **A program in a subdirectory is named after that directory, and nine
   overrides in this workspace said the directory is too generic.**
@@ -53164,3 +53149,65 @@ for the `cp` of a `config.def.h`; an essential package is left out.
 
 Cases `a_translation_only_its_build_embeds_is_embedded` and more in
 `config_def_h_is_config_h_until_there_is_one`.
+
+## 739. The flags of the tree's own Makefile
+
+A build that compiled something says which flags the tree's Makefile passes and
+it does not, where the line is, and what in `fmake.toml` passes them:
+
+    * Makefile passes 2 flags that this build does not, and they can change what
+      the program does:
+         -ffp-contract=off   Makefile:3
+         -DFANCY=1   Makefile:4
+      [project] defines = ['FANCY=1'], cflags = ['-ffp-contract=off'] in
+      fmake.toml passes them here
+
+They are said and not applied (section 717). It is said once for each flag, as a
+reader who decided against one need not hear it at every edit; `--explain` and
+`--eject` always say it. A build that failed says it too, all of them at once.
+qiv stopped on one macro after another, and each was a build.
+
+**The Makefile is read and never run** (`MakefileReader`). `make -n` would be
+exact, and it runs every `$(shell ...)` and remakes what the file includes: a
+stranger's program, started by a build that was asked to compile. So fmake has a
+small make: variables, conditions, functions, includes, pattern and suffix and
+static pattern rules, a target's own variables, VPATH, make's built-in rules, and
+the makes a recipe starts in other directories, with what they are given and what
+is exported. It walks from the default goal, so `make debug`'s flags are not
+taken for the build's. `uname`, `pwd` and `cat` of a short file are answered;
+`$file(VERSION)` is what is offered then, and the number stays in its one file.
+
+**What only running can tell is marked, and the mark follows it** through every
+variable and word that it reaches. A condition with it in it takes neither
+branch. A word with it in it is not reported, but for a macro, whose name is
+known and whose value is then said to be computed there. Where the list of sources
+is computed, the pattern rule that would compile the file is read for it, and a
+directory's own Makefile speaks for its directory.
+
+**Only what can change the program is said.** Not a warning, an optimisation, a
+path or a library. `-f` and `-m` by a list of those that have a meaning
+(`_MK_MEANING`). A macro only where the code of a source, or of a header of the
+tree that it includes, has the name, other than to define it. `_GNU_SOURCE` and
+its like, and `-std`, only for a file that did not compile: where one is missed
+the compiler says so.
+
+**A directory that meson or cmake configured** has the exact commands in
+`compile_commands.json`. They were read for a failing build only (section 723),
+and are compared in the same way now.
+
+**Measured against `make -n`**, in throwaway machines and after configure where
+there is one: 44 released programs, git, redis, tmux and libtomcrypt among them,
+2394 sources. For 2337 every flag it reports is the one make passes, 55 it does
+not see, 44 of them zstd's, and two are wrong: redis compiles
+`modules/vector-sets/` from `src/` under a condition that cannot be told, and
+that directory's own Makefile was believed. The line names that file.
+Of 300 sources with 150 headers each it takes 0.4 s of processor time.
+
+Built bare with it, qiv is told its 25 flags at once, Lua `LUA_USE_LINUX`, without
+which it builds and cannot load a module, and mg `HAVE_PTY_H`, for a missing
+`openpty` that nothing answered before.
+
+Cases `flags_the_makefile_passes_are_reported`,
+`flags_a_configured_directory_passes_are_reported`,
+`a_flag_the_makefile_gives_one_file_names_it` and
+`a_failing_build_is_told_all_the_makefile_passes`.

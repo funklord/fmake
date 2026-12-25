@@ -9939,6 +9939,10 @@ class Config:
 		self.shareable = {}
 		# {unit key: (header, macro)}; see `_stubbed_by_header'.
 		self.stubbed = {}
+		# Whether this run compiled anything, and what it has said of the
+		# flags in the tree's Makefile, None where it has not looked.
+		self.compiled_some = False
+		self.makefile_said = None
 		# Set by the build: whether a unit failed last time, was excused,
 		# and would fail the same way. See `excused_again'.
 		self.excused_again = None
@@ -12391,6 +12395,1282 @@ def configured_commands(root):
 	return defines, sources, forced
 
 
+# What make would compile each source with, read and never run (section 739).
+# A value that only running something can give is this character, and a word
+# with it in it is one nothing is said about.
+_MK_UNKNOWN = "\0"
+_MK_STEPS = 400000
+_MK_NAMES = ("GNUmakefile", "makefile", "Makefile")
+_MK_ASSIGN = re.compile(r"(:::=|::=|:=|\?=|\+=|!=|=)")
+_MK_MODIFIER = re.compile(r"(override|export|private|unexport)\b[ \t]*")
+_MK_CONDITION = re.compile(r"(ifeq|ifneq|ifdef|ifndef|else|endif)\b[ \t]*"
+                           r"(.*)$", re.S)
+_MK_COMPILER = re.compile(r"(?:[\w.]+-)*(cc|c\+\+|gcc|g\+\+|clang|clang\+\+|"
+                          r"c99|c89)(?:-[\d.]+)?$")
+_MK_SOURCE = (".c", ".cc", ".cpp", ".cxx", ".C", ".c++")
+# Compilers a Makefile keeps for what it runs while building.
+_MK_BUILD_CC = re.compile(r"\$[({](?:HOST_?|BUILD_?)(?:CC|CXX)\b|"
+                          r"\$[({](?:CC|CXX)_FOR_BUILD\b")
+
+
+_MK_SHELL_WORD = re.compile(
+    r"""\s+|([;&|()]+)|((?:[^\s;&|()'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+)""",
+    re.S)
+_MK_SHELL_PART = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)""", re.S)
+
+
+class _MakeTooMuch(Exception):
+	"""A Makefile that takes more reading than a note is worth."""
+
+
+def _mk_split(text, sep=None):
+	"""`text' at each `sep' that is in no $(...), or at white space."""
+	if "(" not in text and "{" not in text:
+		return text.split(sep) if sep else text.split()
+	out, cur, depth = [], "", 0
+	for ch in text:
+		if ch in "({":
+			depth += 1
+		elif ch in ")}" and depth:
+			depth -= 1
+		if not depth and (ch == sep if sep else ch.isspace()):
+			out.append(cur)
+			cur = ""
+		else:
+			cur += ch
+	out.append(cur)
+	return out if sep else [w for w in out if w]
+
+
+def _mk_shell_words(line):
+	"""[(word, whether it is an operator)] as a shell takes them, or None.
+
+    Not shlex, which reads a character at a time: a Qt program's compile
+    lines are 300 of 1500 characters each."""
+	out, i = [], 0
+	while i < len(line):
+		m = _MK_SHELL_WORD.match(line, i)
+		if not m:
+			return None
+		i = m.end()
+		if m.group(1):
+			out.append((m.group(1), True))
+		elif m.group(2):
+			w = m.group(2)
+			if "'" in w or '"' in w or "\\" in w:
+				w = _MK_SHELL_PART.sub(
+				    lambda p: p.group(1) if p.group(1) is not None else
+				    re.sub(r'\\([$`"\\])', r"\1", p.group(2))
+				    if p.group(2) is not None else p.group(3), w)
+			out.append((w, False))
+	return out
+
+
+def _mk_pattern(pattern, word):
+	"""What `%' stands for in `word', or None where it does not match."""
+	if "%" not in pattern:
+		return "" if pattern == word else None
+	head, _, tail = pattern.partition("%")
+	if (len(word) >= len(head) + len(tail) and word.startswith(head)
+	        and word.endswith(tail)):
+		return word[len(head):len(word) - len(tail)]
+	return None
+
+
+def _mk_patsubst(pattern, to, words):
+	if "%" not in pattern:
+		pattern, to = "%" + pattern, "%" + to
+	out = []
+	for w in words:
+		stem = None if _MK_UNKNOWN in w and w != _MK_UNKNOWN \
+		       else _mk_pattern(pattern, w)
+		out.append(w if stem is None else to.replace("%", stem, 1))
+	return out
+
+
+class MakefileReader:
+	"""One Makefile's rules and variables, as far as reading tells them.
+
+    `make -n' would be exact, and would run every `$(shell ...)' in the
+    file and remake what it includes: a stranger's program, started by a
+    build that was asked to compile. So this reads. What it cannot work out
+    is marked and stays marked, through every variable it reaches, and only
+    what is certain is reported: a wrong report is worse than none.
+    """
+
+	def __init__(self, root, directory="", given=None, env=None, budget=None):
+		self.root, self.dir = root, directory
+		self.vars = {}          # name: [text, expanded already]
+		self.given = dict(given or {})
+		self.env = dict(env or {})
+		self.exports = set()
+		self.rules = []         # (targets, prerequisites, recipe, pattern)
+		self.scoped = {}        # target: [(name, operator, text)]
+		self.vpath = []
+		self.first = None
+		self.partial = False    # something decided at run time was met
+		self.budget = budget if budget is not None else [_MK_STEPS]
+		self.files = []
+		self.known = {}         # a file name: whether it is there
+		self.patterns = None
+		self.said_by = {}       # a value: the file it was read from
+		self.named = set()      # sources with a rule of their own
+		self.others = []        # Makefiles a recipe of this one goes on to
+		for name, text in (("CC", "cc"), ("CXX", "g++"), ("CPP", "$(CC) -E"),
+		                   ("MAKE", "make"), ("RM", "rm -f"), ("AR", "ar"),
+		                   ("COMPILE.c", "$(CC) $(CFLAGS) $(CPPFLAGS) "
+		                                 "$(TARGET_ARCH) -c"),
+		                   ("COMPILE.cc", "$(CXX) $(CXXFLAGS) $(CPPFLAGS) "
+		                                  "$(TARGET_ARCH) -c"),
+		                   ("COMPILE.cpp", "$(COMPILE.cc)"),
+		                   ("LINK.c", "$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) "
+		                              "$(TARGET_ARCH)"),
+		                   ("LINK.cc", "$(CXX) $(CXXFLAGS) $(CPPFLAGS) "
+		                               "$(LDFLAGS) $(TARGET_ARCH)"),
+		                   ("OUTPUT_OPTION", "-o $@"), ("MAKELEVEL", "0"),
+		                   ("MAKEFLAGS", "")):
+			self.vars[name] = [text, False]
+		self.top = os.path.realpath(root)
+		self.vars["CURDIR"] = [os.path.normpath(
+		    os.path.join(self.top, directory)), True]
+		self.builtin = set(self.vars)
+		self.defaults = {name: have[0] for name, have in self.vars.items()}
+		for name, text in self.env.items():
+			self.vars[name] = [text, True]
+
+	# ---- reading
+
+	def read(self, name):
+		"""Read a Makefile, by its path in the tree. False if there is none."""
+		if name in self.files or len(self.files) > 60:
+			return True
+		try:
+			path = os.path.join(self.root, name)
+			if not os.path.isfile(path) or os.path.getsize(path) > 4 << 20:
+				return False
+			with open(path, errors="replace") as fh:
+				text = fh.read()
+		except OSError:
+			return False
+		self.files.append(name)
+		self.vars["MAKEFILE_LIST"] = [" ".join(
+		    os.path.relpath(f, self.dir or ".") for f in self.files), True]
+		self.parse(text)
+		return True
+
+	def parse(self, text):
+		lines = text.replace("\r\n", "\n").split("\n")
+		state = []              # [taken now, a branch was taken] per ifdef
+		rules, i = None, 0
+		while i < len(lines):
+			line = lines[i]
+			i += 1
+			recipe = line.startswith("\t") and rules is not None
+			while line.endswith("\\") and i < len(lines) \
+			        and (len(line) - len(line.rstrip("\\"))) % 2:
+				line = line[:-1].rstrip(" \t") + " " + lines[i].lstrip(" \t")
+				i += 1
+			live = (None if any(s[0] is None for s in state) else True) \
+			    if all(s[0] is not False for s in state) else False
+			if recipe:
+				if live is not False:
+					for r in rules:
+						r.append(line[1:] if live else _MK_UNKNOWN)
+				continue
+			line = re.sub(r"(?<!\\)#.*", "", line, flags=re.S)
+			line = line.replace("\\#", "#").strip()
+			if not line:
+				continue
+			m = _MK_CONDITION.match(line)
+			if m:
+				self.condition(m.group(1), m.group(2).strip(), state, live)
+				continue
+			if live is False:
+				# A define's body may hold anything, an endif too.
+				if re.match(r"(?:(?:override|export)\s+)*define\b", line):
+					i = self.define(lines, i, None, "=", False)
+				continue
+			m = re.match(r"(?:(?:override|export)\s+)*define\s+(\S+)\s*"
+			             r"(\S*)$", line)
+			if m:
+				i = self.define(lines, i, m.group(1), m.group(2) or "=", live)
+				continue
+			m = re.match(r"(-?include|sinclude)\s+(.*)$", line)
+			if m:
+				rules = None
+				self.include(m.group(1), m.group(2), live)
+				continue
+			m = re.match(r"vpath\s+(\S+)\s+(.+)$", line)
+			if m:
+				self.vpath += re.split(r"[:\s]+", self.expand(m.group(2)))
+				continue
+			rules = self.statement(line, live, rules)
+
+	def condition(self, word, rest, state, live):
+		if word == "endif":
+			if state:
+				state.pop()
+			return
+		if word == "else":
+			if not state:
+				return
+			top = state[-1]
+			m = _MK_CONDITION.match(rest)
+			if top[1]:
+				top[0] = False
+			elif m:
+				got = self.holds(m.group(1), m.group(2).strip())
+				top[0] = None if top[1] is None and got is not False else got
+				top[1] = (True if got and top[1] is False else
+				          None if got is not False else top[1])
+			else:
+				top[0], top[1] = (None if top[1] is None else True), True
+			return
+		got = False if live is False else self.holds(word, rest)
+		state.append([got, got])
+
+	def holds(self, word, rest):
+		"""True, False, or None for a condition that reading cannot tell."""
+		if word in ("ifdef", "ifndef"):
+			name = self.expand(rest).strip()
+			if _MK_UNKNOWN in name:
+				return None
+			text = self.vars.get(name, [self.given.get(name, "")])[0]
+			if name in self.given:
+				text = self.given[name]
+			if text == _MK_UNKNOWN:
+				return None
+			return bool(text) == (word == "ifdef")
+		if rest.startswith("("):
+			sides = _mk_split(rest[1:].rstrip()[:-1], ",")
+			sides = [sides[0], ",".join(sides[1:])]
+		else:
+			sides = [a or b for a, b in re.findall(
+			    r"\"([^\"]*)\"|'([^']*)'", rest)]
+		if len(sides) != 2:
+			return None
+		a, b = (self.expand(s).strip() for s in sides)
+		if _MK_UNKNOWN in a + b:
+			return None
+		return (a == b) == (word == "ifeq")
+
+	def define(self, lines, i, name, how, live):
+		body, depth = [], 1
+		while i < len(lines):
+			word = lines[i].split()[:1]
+			depth += (word == ["define"]) - (word == ["endef"])
+			i += 1
+			if not depth:
+				break
+			body.append(lines[i - 1])
+		if name is not None and live is not False:
+			self.assign(name, how, "\n".join(body), live)
+		return i
+
+	def include(self, word, rest, live):
+		for name in self.expand(rest).split():
+			if _MK_UNKNOWN in name or live is None:
+				self.partial = True
+				continue
+			near = os.path.normpath(os.path.join(self.dir, name))
+			if near.endswith(".d") or os.path.isabs(near) \
+			        or near.startswith(".."):
+				continue
+			hits = sorted(glob.glob(os.path.join(glob.escape(self.root), near)))
+			for hit in hits[:20]:
+				self.read(os.path.relpath(hit, self.root))
+			if not hits:
+				# configure or a rule writes it, and it may say anything.
+				self.partial = True
+
+	def statement(self, line, live, rules):
+		"""An assignment or a rule. Returns the recipes that follow it."""
+		mods = []
+		while True:
+			m = _MK_MODIFIER.match(line)
+			if not m or re.match(r"[ \t]*[:+?!]?=", line[m.end():]):
+				break
+			mods.append(m.group(1))
+			line = line[m.end():]
+		at, how = self.operator(line)
+		if how and how != ":":
+			name = self.expand(line[:at]).strip()
+			self.assign(name, how, line[at + len(how):].strip(), live)
+			if "export" in mods:
+				self.exports.add(name)
+			return None
+		if "export" in mods:
+			self.exports.update(self.expand(line).split() or ["*"])
+			return None
+		if how != ":":
+			# `$(eval ...)' or a call that writes rules.
+			if _MK_UNKNOWN in self.expand(line) or "$(eval" in line:
+				self.partial = True
+			return rules
+		return self.rule(line[:at], line[at + 1:], live)
+
+	def operator(self, line):
+		depth = 0
+		for m in re.finditer(r"[(){}:=+?!]", line):
+			i, ch = m.start(), m.group()
+			if ch in "({":
+				depth += 1
+			elif ch in ")}":
+				depth -= 1
+			elif depth <= 0:
+				m = _MK_ASSIGN.match(line, i)
+				if m:
+					return i, m.group(1)
+				if ch == ":":
+					return i, ":"
+		return 0, None
+
+	def rule(self, targets, rest, live):
+		targets = self.expand(targets.rstrip("&")).split()
+		rest = rest.lstrip(":").strip()
+		at, how = self.operator(rest)
+		semi = _mk_split(rest, ";")
+		if how and how != ":" and at < len(semi[0]):
+			name = rest[:at].split()
+			for t in targets if name else ():
+				self.scoped.setdefault(t, []).append(
+				    (name[-1], how, rest[at + len(how):].strip()
+				     if live else _MK_UNKNOWN))
+			return None
+		recipe = [";".join(semi[1:])] if len(semi) > 1 else []
+		parts = _mk_split(semi[0], ":")
+		pattern = self.expand(parts[0]).strip() if len(parts) > 1 else None
+		prereqs = self.expand(parts[-1]).replace("|", " ").split()
+		if live is None:
+			self.partial = True
+		if self.first is None and live:
+			for t in targets:
+				if _MK_UNKNOWN in t:
+					break
+				if "%" not in t and (t[0] != "." or "/" in t):
+					self.first = t
+					break
+		self.rules.append((targets, prereqs, recipe, pattern))
+		return [recipe]
+
+	def assign(self, name, how, text, live):
+		if not name or _MK_UNKNOWN in name:
+			self.partial = True
+			return
+		have = self.vars.get(name)
+		if live is None:
+			# One or the other: what was there stays certain only where
+			# this could but add to it.
+			if how == "+=" or how == "?=" and have:
+				return
+			self.vars[name] = [_MK_UNKNOWN, True]
+			return
+		if how == "!=":
+			self.vars[name] = [_MK_UNKNOWN, True]
+		elif how == "?=":
+			if not have or name in self.builtin and name not in ("CC", "CXX"):
+				self.vars[name] = [text, False]
+		elif how == "+=":
+			if not have:
+				self.vars[name] = [text, False]
+			elif have[1]:
+				have[0] += " " + self.expand(text)
+			else:
+				self.vars[name] = [have[0] + " " + text, False]
+		elif how == "=":
+			self.vars[name] = [text, False]
+		else:
+			self.vars[name] = [self.expand(text), True]
+
+	# ---- expanding
+
+	def expand(self, text, local=None, depth=0):
+		"""`text' with its variables and functions filled in."""
+		self.budget[0] -= 1
+		if self.budget[0] < 0:
+			raise _MakeTooMuch
+		if "$" not in text:
+			return text
+		if depth > 60:
+			return _MK_UNKNOWN
+		out, i, n = [], 0, len(text)
+		while i < n:
+			at = text.find("$", i)
+			if at < 0 or at + 1 >= n:
+				out.append(text[i:])
+				break
+			out.append(text[i:at])
+			ch = text[at + 1]
+			if ch == "$":
+				out.append("$")
+				i = at + 2
+				continue
+			if ch not in "({":
+				out.append(self.value(ch, local, depth))
+				i = at + 2
+				continue
+			end, level = at + 2, 1
+			close = ")" if ch == "(" else "}"
+			while end < n and level:
+				level += (text[end] == ch) - (text[end] == close)
+				end += 1
+			out.append(self.reference(text[at + 2:end - 1], local, depth + 1))
+			i = end
+		got = "".join(out)
+		self.budget[0] -= len(got) >> 8
+		if len(got) > 1 << 20:
+			raise _MakeTooMuch
+		return got
+
+	def value(self, name, local, depth):
+		if local and name in local:
+			return local[name]
+		if name in self.given:
+			return self.given[name]
+		have = self.vars.get(name)
+		if not have:
+			return ""
+		return have[0] if have[1] else self.expand(have[0], local, depth + 1)
+
+	def reference(self, inner, local, depth):
+		m = re.match(r"([a-z-]+)[ \t\n]+", inner)
+		if m and hasattr(self, "fn_" + m.group(1).replace("-", "_")):
+			args = _mk_split(inner[m.end():], ",")
+			return getattr(self, "fn_" + m.group(1).replace("-", "_"))(
+			    args, lambda t: self.expand(t, local, depth), local, depth)
+		if m and m.group(1) in ("eval", "guile", "flavor",
+		                        "value", "let",
+		                        "intcmp"):
+			return _MK_UNKNOWN
+		parts = _mk_split(inner, ":")
+		if len(parts) == 2 and "=" in parts[1]:
+			a, _, b = parts[1].partition("=")
+			words = self.value(self.expand(parts[0], local, depth), local,
+			                   depth).split()
+			return " ".join(_mk_patsubst(self.expand(a, local, depth).strip(),
+			                             self.expand(b, local, depth).strip(),
+			                             words))
+		name = self.expand(inner, local, depth)
+		if _MK_UNKNOWN in name:
+			return _MK_UNKNOWN
+		m = re.fullmatch(r"([@<^*?+])([DF])", name)
+		if m:
+			whole = self.value(m.group(1), local, depth).split()
+			return " ".join((os.path.dirname(w) or ".") if m.group(2) == "D"
+			                else os.path.basename(w) for w in whole)
+		return self.value(name, local, depth)
+
+	def fn_shell(self, args, ex, local, depth):
+		"""The one command nearly every portable Makefile asks, whose answer
+        is the machine's, and where it stands. Nothing else is known."""
+		said = {"uname": 0, "uname -s": 0, "uname -r": 2, "uname -m": 4}
+		text = ex(",".join(args)).strip()
+		if text == "pwd":
+			return self.value("CURDIR", None, 0)
+		m = re.fullmatch(r"(?:cat|head -n? ?1) ([\w./+-]+)"
+		                 r"(?: *2> */dev/null)?", text)
+		if m:
+			return self.contents(m.group(1))
+		m = re.match(r"(?:sh -c ')?(uname(?: -[srm])?)\s*"
+		             r"(?:2>\s*/dev/null.*)?$", text)
+		return os.uname()[said[m.group(1)]] if (
+		    m and hasattr(os, "uname")) else _MK_UNKNOWN
+
+	def contents(self, name):
+		"""What a file of the tree says, for `$(shell cat VERSION)'."""
+		at = os.path.normpath(os.path.join(self.dir, name))
+		try:
+			if at.startswith("..") or os.path.isabs(at):
+				return _MK_UNKNOWN
+			with open(os.path.join(self.root, at), errors="replace") as fh:
+				text = fh.read(4096)
+		except OSError:
+			return _MK_UNKNOWN
+		if text.count("\n") > 1 or len(text) > 200:
+			return _MK_UNKNOWN
+		self.said_by[text.strip()] = at.replace(os.sep, "/")
+		return text.strip()
+
+	def fn_file(self, args, ex, local, depth):
+		text = ex(",".join(args)).strip()
+		return self.contents(text[1:].strip()) if text[:1] == "<" \
+		    else _MK_UNKNOWN
+
+	def fn_origin(self, args, ex, local, depth):
+		name = ex(",".join(args)).strip()
+		return ("command line" if name in self.given else
+		        "undefined" if name not in self.vars else
+		        "default" if name in self.builtin
+		        and self.vars[name][0] == self.defaults.get(name) else
+		        "environment" if name in self.env
+		        and self.vars[name][0] == self.env[name] else "file")
+
+	def fn_wildcard(self, args, ex, local, depth):
+		out = []
+		for w in ex(args[0]).split():
+			base = os.path.join(self.root, self.dir)
+			if _MK_UNKNOWN in w or os.path.isabs(w) \
+			        and not w.startswith(self.top + os.sep):
+				out.append(_MK_UNKNOWN)
+				continue
+			out += sorted(glob.glob(w, root_dir=base or "."))[:5000]
+		return " ".join(out)
+
+	def fn_subst(self, args, ex, local, depth):
+		if len(args) < 3:
+			return _MK_UNKNOWN
+		return ex(",".join(args[2:])).replace(ex(args[0]) or "\1", ex(args[1]))
+
+	def fn_patsubst(self, args, ex, local, depth):
+		if len(args) < 3:
+			return _MK_UNKNOWN
+		pattern, to = ex(args[0]).strip(), ex(args[1]).strip()
+		if "%" not in pattern:
+			return " ".join(to if w == pattern else w
+			                for w in ex(",".join(args[2:])).split())
+		return " ".join(_mk_patsubst(pattern, to,
+		                             ex(",".join(args[2:])).split()))
+
+	def fn_filter(self, args, ex, local, depth, keep=True):
+		pats, words = ex(args[0]).split(), ex(",".join(args[1:])).split()
+		if any(_MK_UNKNOWN in p for p in pats):
+			return _MK_UNKNOWN
+		return " ".join(w for w in words if _MK_UNKNOWN in w or keep == any(
+		    _mk_pattern(p, w) is not None for p in pats))
+
+	def fn_filter_out(self, args, ex, local, depth):
+		return self.fn_filter(args, ex, local, depth, keep=False)
+
+	def fn_findstring(self, args, ex, local, depth):
+		what, where = ex(args[0]), ex(",".join(args[1:]))
+		if _MK_UNKNOWN in what:
+			return _MK_UNKNOWN
+		return what if what in where else \
+		    _MK_UNKNOWN if _MK_UNKNOWN in where else ""
+
+	def fn_if(self, args, ex, local, depth):
+		test = ex(args[0]).strip()
+		if test and not test.replace(_MK_UNKNOWN, "").strip():
+			return _MK_UNKNOWN
+		return ex(args[1]) if test and len(args) > 1 else \
+		    "" if test else ex(",".join(args[2:]))
+
+	def fn_or(self, args, ex, local, depth):
+		for a in args:
+			got = ex(a).strip()
+			if got:
+				return got
+		return ""
+
+	def fn_and(self, args, ex, local, depth):
+		got = ""
+		for a in args:
+			got = ex(a).strip()
+			if not got or _MK_UNKNOWN in got:
+				return got
+		return got
+
+	def fn_foreach(self, args, ex, local, depth):
+		if len(args) < 3:
+			return _MK_UNKNOWN
+		name = ex(args[0]).strip()
+		return " ".join(self.expand(",".join(args[2:]),
+		                            {**(local or {}), name: w}, depth)
+		                for w in ex(args[1]).split())
+
+	def fn_call(self, args, ex, local, depth):
+		name = ex(args[0]).strip()
+		if name in self.given or name in self.vars:
+			body = self.given.get(name, self.vars.get(name, [""])[0])
+			given = {str(n): ex(a) for n, a in enumerate(args)}
+			return self.expand(body, {**(local or {}), **given}, depth)
+		return ""
+
+	def _each(change):
+		def fn(self, args, ex, local, depth):
+			return " ".join(w if _MK_UNKNOWN in w else change(w)
+			                for w in ex(",".join(args)).split())
+		return fn
+
+	fn_strip = _each(lambda w: w)
+	fn_notdir = _each(os.path.basename)
+	fn_dir = _each(lambda w: (os.path.dirname(w) + "/").replace("//", "/")
+	               if "/" in w else "./")
+	fn_basename = _each(lambda w: os.path.splitext(w)[0])
+	fn_suffix = _each(lambda w: os.path.splitext(w)[1])
+	fn_realpath = fn_abspath = lambda self, args, ex, local, depth: " ".join(
+	    w if _MK_UNKNOWN in w else os.path.normpath(
+	        os.path.join(self.top, self.dir, w))
+	    for w in ex(",".join(args)).split())
+	fn_info = fn_warning = fn_error = _each(lambda w: "")
+	del _each
+
+	def fn_sort(self, args, ex, local, depth):
+		return " ".join(sorted(set(ex(",".join(args)).split())))
+
+	def fn_addprefix(self, args, ex, local, depth):
+		return " ".join(ex(args[0]) + w for w in ex(",".join(args[1:])).split())
+
+	def fn_addsuffix(self, args, ex, local, depth):
+		return " ".join(w + ex(args[0]) for w in ex(",".join(args[1:])).split())
+
+	def fn_join(self, args, ex, local, depth):
+		return " ".join(a + b for a, b in itertools.zip_longest(
+		    ex(args[0]).split(), ex(",".join(args[1:])).split(), fillvalue=""))
+
+	def fn_firstword(self, args, ex, local, depth):
+		return (ex(",".join(args)).split() or [""])[0]
+
+	def fn_lastword(self, args, ex, local, depth):
+		return (ex(",".join(args)).split() or [""])[-1]
+
+	def fn_words(self, args, ex, local, depth):
+		got = ex(",".join(args))
+		return _MK_UNKNOWN if _MK_UNKNOWN in got else str(len(got.split()))
+
+	def fn_word(self, args, ex, local, depth):
+		at, words = ex(args[0]).strip(), ex(",".join(args[1:])).split()
+		if not at.isdigit() or _MK_UNKNOWN in " ".join(words):
+			return _MK_UNKNOWN
+		return "".join(words[int(at) - 1:int(at)])
+
+	def fn_wordlist(self, args, ex, local, depth):
+		a, b = ex(args[0]).strip(), ex(args[1]).strip()
+		words = ex(",".join(args[2:])).split()
+		if not (a + b).isdigit() or _MK_UNKNOWN in " ".join(words):
+			return _MK_UNKNOWN
+		return " ".join(words[int(a) - 1:int(b)])
+
+	# ---- what it would compile
+
+	def there(self, name):
+		if name not in self.known:
+			self.known[name] = os.path.isfile(
+			    os.path.join(self.root, self.dir, name))
+		return self.known[name]
+
+	def find(self, name):
+		"""`name', or where VPATH has it, or None."""
+		if self.there(name):
+			return name
+		for d in self.search:
+			if self.there(os.path.join(d, name)):
+				return os.path.join(d, name)
+		return None
+
+	def suffix_rules(self):
+		for targets, prereqs, recipe, pattern in self.rules:
+			for t in targets if not prereqs and recipe else ():
+				m = re.fullmatch(r"(\.\w[\w+]*)(\.\w+)?", t)
+				if m:
+					yield "%" + (m.group(2) or ""), ["%" + m.group(1)], recipe
+
+	def pattern_rules(self):
+		"""The file's own, then make's for C and C++."""
+		rules = [(t, p, r) for ts, p, r, pat in self.rules if pat is None
+		         for t in ts if "%" in t]
+		rules += self.suffix_rules()
+		# Before the sources: `prog: prog.o' links that object.
+		rules.append(("%", ["%.o"],
+		              ["$(CC) $(LDFLAGS) $^ $(LOADLIBES) $(LDLIBS) -o $@"]))
+		for ext, how in ((".c", "c"), (".cc", "cc"), (".cpp", "cc"),
+		                 (".C", "cc")):
+			rules.append(("%.o", ["%" + ext],
+			              [f"$(COMPILE.{how}) $(OUTPUT_OPTION) $<"]))
+			rules.append(("%", ["%" + ext],
+			              [f"$(LINK.{how}) $^ $(LOADLIBES) $(LDLIBS) -o $@"]))
+		return [r for r in rules if r[2]]
+
+	def implicit(self, name, made):
+		"""(stem, prerequisites, recipe) of the pattern rule for `name'."""
+		for target, prereqs, recipe in self.patterns:
+			stem = _mk_pattern(target, name)
+			where = ""
+			if stem is None and "/" not in target:
+				stem = _mk_pattern(target, os.path.basename(name))
+				where = os.path.dirname(name)
+			if not stem:
+				continue
+			want = [os.path.join(where, p.replace("%", stem, 1))
+			        if "%" in p else p for p in prereqs]
+			got = [self.find(w) or (w if w in made else None) for w in want]
+			# One that something else makes is for that rule to say; all
+			# this has to know is that the source is there.
+			if want and got[0]:
+				return stem, [g or w for g, w in zip(got, want)], recipe
+		return None
+
+	def commands(self, goals=()):
+		"""{source: [the words it is compiled with]}, for the default goal."""
+		self.patterns = self.pattern_rules()
+		for name in ("CC", "CXX"):
+			# Which compiler is not what is asked, and it is what tells a
+			# compile from any other command.
+			if _MK_UNKNOWN in self.value(name, None, 0):
+				self.vars[name] = [name.lower().replace("xx", "++"), True]
+		self.search = [d for d in [*re.split(r"[:\s]+",
+		                                     self.expand("$(VPATH)")),
+		                           *self.vpath] if d and _MK_UNKNOWN not in d]
+		by_name = {}
+		for targets, prereqs, recipe, pattern in self.rules:
+			for t in targets:
+				if "%" in t:
+					continue
+				stem = _mk_pattern(pattern, t) if pattern else None
+				mine = [p.replace("%", stem, 1) for p in prereqs] \
+				    if stem is not None else prereqs
+				by_name.setdefault(os.path.normpath(t), []).append(
+				    (mine, recipe, stem))
+			if recipe and pattern is None:
+				self.named.update(os.path.normpath(os.path.join(self.dir, p))
+				                  for p in prereqs if p.endswith(_MK_SOURCE))
+		out, seen = {}, set()
+		goal = self.expand("$(.DEFAULT_GOAL)").strip() or self.first
+		queue = [(g, ()) for g in (goals or [goal] if goal else goals)]
+		while queue:
+			name, scope = queue.pop(0)
+			name = os.path.normpath(name)
+			if name in seen or len(seen) > 20000:
+				continue
+			if _MK_UNKNOWN in name:
+				self.partial = True
+				if len(name) < 4:
+					continue
+				# `obj/conf_' and a checksum, as zstd has: the rules spell
+				# the directory in the same way.
+			seen.add(name)
+			for var in self.scoped.get(name, ()):
+				scope = (*scope, var)
+			prereqs, recipe, stem = [], None, ""
+			for mine, how, st in by_name.get(name, ()):
+				# The one with the recipe names $< of it.
+				prereqs = mine + prereqs if how else prereqs + mine
+				if how:
+					recipe, stem = how, st or ""
+			if recipe is None:
+				found = self.implicit(name, by_name)
+				if found:
+					stem, first, recipe = found
+					prereqs = first + prereqs
+			if recipe is None and not prereqs and name not in by_name \
+			        and not self.there(name) and ".DEFAULT" in by_name:
+				# redis's top Makefile is this and a `cd src'.
+				recipe = by_name[".DEFAULT"][-1][1]
+			queue += [(p, scope) for p in prereqs]
+			if recipe:
+				self.run(name, prereqs, stem, recipe, scope, out)
+		return out
+
+	def run(self, name, prereqs, stem, recipe, scope, out):
+		"""Add what one rule's recipe compiles to `out'."""
+		kept = {}
+		for var, how, text in scope:
+			kept.setdefault(var, self.vars.get(var))
+			if self.vars.get(var):
+				self.vars[var] = list(self.vars[var])
+			self.assign(var, how, text, True)
+		found = [self.find(p) or p for p in prereqs]
+		local = {"@": name, "<": found[0] if found else "",
+		         "^": " ".join(dict.fromkeys(found)), "+": " ".join(found),
+		         "?": " ".join(found), "*": stem or "", "|": ""}
+		try:
+			for line in recipe:
+				if _MK_BUILD_CC.search(line):
+					continue
+				for one in self.expand(line, local).split("\n"):
+					self.shell(one, out)
+		finally:
+			for var, was in kept.items():
+				if was is None:
+					self.vars.pop(var, None)
+				else:
+					self.vars[var] = was
+
+	def shell(self, line, out):
+		"""Read one recipe line as far as a compile or a make in it."""
+		line = line.strip().lstrip("@-+ \t")
+		m = re.search(r"\bfor\s+(\w+)\s+in\s+([^;]*);\s*do\b(.*)", line, re.S)
+		if m and re.search(r"\$\{?" + m.group(1) + r"\b", m.group(3)):
+			for w in m.group(2).split()[:200]:
+				self.shell(re.sub(r"\$(?:\{" + m.group(1) + r"\}|"
+				                  + m.group(1) + r"\b)", lambda _: w,
+				                  m.group(3)), out)
+			return
+		line = re.sub(r"`([^`]*)`|\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)"
+		              r"|\$\{[^}]*\}|\$\w+|\$[@?*#!]",
+		              lambda m: self.fn_shell([m.group(1) or m.group(2) or ""],
+		                                      str, None, 0), line)
+		words = _mk_shell_words(line)
+		if words is None:
+			self.partial = True
+			return
+		here, cur = "", []
+		for w, ends in [*words, (";", True)]:
+			if not ends:
+				cur.append(w)
+				continue
+			if cur[:1] == ["cd"] and len(cur) == 2:
+				here = os.path.join(here, cur[1])
+			elif cur:
+				self.command(cur, here, out)
+			cur = []
+
+	def command(self, words, here, out):
+		at = next((n for n, w in enumerate(words[:12])
+		           if _MK_COMPILER.fullmatch(os.path.basename(w))), None)
+		if at is None:
+			if any(os.path.basename(w) in ("make", "gmake") for w in words[:4]):
+				self.submake(words, here, out)
+			return
+		rest, sources, skip = words[at + 1:], [], False
+		for w in rest:
+			if skip:
+				skip = False
+			elif w in ("-o", "-MF", "-MT", "-MQ", "-include", "-I", "-x"):
+				skip = True
+			elif os.path.splitext(w)[1] in _MK_SOURCE and w[:1] != "-":
+				sources.append(w)
+		plus = "++" in os.path.basename(words[at])
+		for s in sources:
+			# Seen from where make stands.
+			s = self.find(s) or s
+			rel = os.path.normpath(os.path.join(self.dir, here, s))
+			if rel.startswith(self.top + os.sep):
+				rel = rel[len(self.top) + 1:]
+			if _MK_UNKNOWN not in rel:
+				out.setdefault(rel, [here, plus, rest])
+
+	def submake(self, words, here, out):
+		"""A make in another directory of the tree, with what it is told."""
+		goals, given, where, i = [], {}, here, 0
+		while i < len(words) and os.path.basename(words[i]) not in ("make",
+		                                                            "gmake"):
+			i += 1
+		words, i = words[i + 1:], 0
+		name = None
+		while i < len(words):
+			w = words[i]
+			i += 1
+			if w in ("-C", "-f", "--directory"):
+				val = words[i] if i < len(words) else ""
+				i += 1
+				if w == "-f":
+					name = val
+				else:
+					where = os.path.join(where, val)
+			elif w.startswith("-C"):
+				where = os.path.join(where, w[2:])
+			elif re.match(r"\w[\w.]*=", w):
+				k, _, v = w.partition("=")
+				given[k] = v
+			elif w[:1] != "-":
+				goals.append(w)
+		at = os.path.normpath(os.path.join(self.dir, where))
+		if at.startswith(self.top + os.sep):
+			at = at[len(self.top) + 1:]
+		if (_MK_UNKNOWN in at + "".join(goals) or at.startswith("..")
+		        or os.path.isabs(at)):
+			self.partial = True
+			return
+		self.budget[0] -= 2000
+		if self.budget[0] < 0:
+			raise _MakeTooMuch
+		at = "" if at == "." else at
+		env = dict(self.env)
+		for var in ([v for v in self.vars if v not in self.builtin
+		             and v != "MAKEFILE_LIST" and re.fullmatch(r"\w+", v)]
+		            if "*" in self.exports else self.exports):
+			env[var] = self.value(var, None, 0)
+		sub = MakefileReader(self.root, at, {**self.given, **given}, env,
+		                     self.budget)
+		sub.said_by = self.said_by
+		if sub.read_default(name):
+			for rel, how in sub.commands(goals).items():
+				out.setdefault(rel, how)
+			self.partial |= sub.partial
+			self.others += [f for f in (*sub.files, *sub.others)
+			                if f not in self.others]
+
+	def read_default(self, name=None):
+		for f in [name] if name else _MK_NAMES:
+			if _MK_UNKNOWN not in f and self.read(
+			        os.path.normpath(os.path.join(self.dir, f))):
+				return True
+		return False
+
+
+# Flags that change what a program does, where every other one is about how
+# fast, how large or how loudly it is compiled. -ffp-contract=off is why this
+# exists: a simulation without it ran, and disagreed with itself between two
+# builds (section 185).
+_MK_MEANING = re.compile(
+    r"-f(no-)?(ffp-contract|fp-contract|fast-math|unsafe-math-optimizations|"
+    r"finite-math-only|associative-math|reciprocal-math|rounding-math|"
+    r"math-errno|trapping-math|signed-zeros|signaling-nans|excess-precision|"
+    r"float-store|strict-aliasing|strict-overflow|wrapv|trapv|"
+    r"delete-null-pointer-checks|signed-char|unsigned-char|short-enums|"
+    r"short-wchar|pack-struct|common|gnu89-inline|input-charset|exec-charset|"
+    r"wide-exec-charset|openmp|ms-extensions|plan9-extensions|char8_t|"
+    r"signed-bitfields|unsigned-bitfields|permissive)(=.*)?$")
+_MK_MACHINE = re.compile(r"-m(?!tune=|64$|arch=(?:native|x86-64)$|cpu=native$)"
+                         r"[a-z0-9]")
+# What the compiler does anyway, at the level fmake builds with.
+_MK_DEFAULT = frozenset((
+    "-fno-common", "-fmath-errno", "-ftrapping-math", "-fsigned-zeros",
+    "-fno-fast-math", "-fno-wrapv", "-fno-trapv", "-fno-short-enums",
+    "-fno-pack-struct", "-fno-openmp", "-fstrict-aliasing",
+    "-fdelete-null-pointer-checks", "-fno-rounding-math",
+    "-fno-signaling-nans", "-fno-unsafe-math-optimizations",
+    "-fsigned-bitfields", "-ffp-contract=fast"))
+_MK_DEFAULT_X86 = frozenset(("-fsigned-char", "-fno-unsigned-char"))
+_MK_DEFAULT_X86_64 = frozenset(("-mmmx", "-msse", "-msse2", "-mfpmath=sse",
+                                "-mcmodel=small"))
+# What a file either compiles without or does not.
+_MK_DIALECT = ("-std", "-fpermissive", "-fms-extensions",
+               "-fplan9-extensions", "-fchar8_t")
+# What only the system's headers read, and what nearly every Makefile passes.
+# Where one is missed the file does not compile, and only then is it said.
+_MK_SYSTEM = re.compile(r"_(?:GNU|DEFAULT|BSD|SVID|XOPEN|POSIX|POSIX_C|ALL|"
+                        r"DARWIN_C)_SOURCE(?:_EXTENDED)?|_REENTRANT|"
+                        r"_THREAD_SAFE|_FORTIFY_SOURCE|_LARGE\w+")
+_MK_WIDE = ("_FILE_OFFSET_BITS", "_TIME_BITS")
+
+
+def _mk_meanings(words):
+	"""{what a flag settles: the flag} for those that change the program."""
+	out, i = {}, 0
+	while i < len(words):
+		w = words[i]
+		i += 1
+		if w in ("-D", "-U", "-include") and i < len(words):
+			w += (" " if w == "-include" else "") + words[i]
+			i += 1
+		if w.startswith("-D"):
+			name = w[2:].partition("=")[0]
+			if re.fullmatch(r"[^\W\d]\w*", name):
+				out["-D" + name] = w
+		elif w.startswith("-U"):
+			out.pop("-D" + w[2:], None)
+		elif w.startswith("-include "):
+			out[w] = w
+		elif w.startswith("-std=") or w == "-ansi":
+			out["-std"] = w
+		elif _MK_MEANING.match(w):
+			m = _MK_MEANING.match(w)
+			name = m.group(2).replace("ffp-", "fp-")
+			if name == "unsigned-char" or name == "unsigned-bitfields":
+				name = name[2:]
+			out["-f" + name] = w
+		elif _MK_MACHINE.match(w):
+			out[re.sub(r"^-mno-", "-m", w.partition("=")[0])] = w
+	return out
+
+
+class ConfiguredCommands:
+	"""What `makefile_missing' asks of a reader, for a build directory that
+    meson or cmake wrote its compile commands in. Those are exact."""
+
+	def __init__(self, root, path):
+		self.files, self.dir, self.said_by = [path], "", {}
+		self.top = os.path.realpath(root)
+
+	def commands(self, root):
+		out = {}
+		try:
+			with open(os.path.join(root, self.files[0]), encoding="utf-8",
+			          errors="replace") as fh:
+				entries = json.load(fh)
+			for e in entries:
+				words = e.get("arguments") or shlex.split(e["command"])
+				at = os.path.join(self.top, e["directory"])
+				rel = os.path.relpath(os.path.realpath(
+				    os.path.join(at, e["file"])), self.top)
+				# As from the root, which is where a flag's path is read.
+				words = [os.path.relpath(os.path.join(at, w), self.top)
+				         if before == "-include" else w
+				         for before, w in zip([""] + words, words)]
+				out.setdefault(rel, words)
+		except (OSError, ValueError, KeyError, TypeError, AttributeError):
+			return {}
+		return out
+
+
+def makefile_commands(root, rels):
+	"""{source: (what says it, the words it is compiled with)} for those of
+    `rels' that this tree's own build compiles: a directory it configured,
+    or else a Makefile."""
+	out, readers = {}, {}
+	budget = [_MK_STEPS]
+	try:
+		dirs = configured_dirs(root, os.listdir(root))
+	except OSError:
+		dirs = {}
+	for d in sorted(dirs):
+		r = ConfiguredCommands(root, os.path.join(d, "compile_commands.json"))
+		for rel, words in r.commands(root).items():
+			if rel in rels:
+				out.setdefault(rel, (r, words))
+
+	def reader(d):
+		if d not in readers:
+			readers[d] = None
+			r = MakefileReader(root, d, budget=budget)
+			if r.read_default() and not _mk_is_ejected(root, r.files[0]):
+				readers[d] = r, r.commands()
+		return readers[d]
+
+	def take(d):
+		got = reader(d)
+		if not got:
+			return
+		r, commands = got
+		for rel, how in commands.items():
+			# A directory's own Makefile speaks for the directory: zstd's
+			# fuzzers compile its library too, with asserts of their own.
+			if rel in left and (not d or rel.startswith(d + "/")):
+				left.discard(rel)
+				out[rel] = r, how[2]
+		if not r.partial:
+			return
+		# Its list of sources is one that something computes. The rule that
+		# would compile this one is still there to be read.
+		# But one with a rule of its own is made by that rule, for another
+		# program or, as libcap's _makenames.c, for the machine that builds.
+		for rel in sorted(left - r.named):
+			if d and not rel.startswith(d + "/"):
+				continue
+			near = rel[len(d) + 1:] if d else rel
+			at = os.path.dirname(near)
+			while at and not any(os.path.isfile(os.path.join(root, d, at, f))
+			                     for f in _MK_NAMES):
+				at = os.path.dirname(at)
+			if at:
+				# One nearer to it has more to say of it.
+				continue
+			for target, prereqs, recipe in r.patterns:
+				stem = _mk_pattern(prereqs[0], near) if prereqs else None
+				if not stem or "%" not in target:
+					continue
+				one = {}
+				r.run(target.replace("%", stem, 1), [near], stem, recipe,
+				      (), one)
+				if rel in one:
+					left.discard(rel)
+					out[rel] = r, one[rel][2]
+				break
+	left = set(rels) - set(out)
+	try:
+		take("")
+		# Another Makefile further in, for what the root's says nothing of:
+		# automake's makes go down by a loop of their own.
+		dirs = {}
+		for rel in left:
+			d = os.path.dirname(rel)
+			while d:
+				dirs[d] = dirs.get(d, 0) + 1
+				d = os.path.dirname(d)
+		for d in sorted(dirs, key=lambda d: -d.count("/"))[:200]:
+			if left:
+				take(d)
+	except (_MakeTooMuch, RecursionError):
+		pass
+	return out
+
+
+def _mk_is_ejected(root, name):
+	try:
+		with open(os.path.join(root, name), errors="replace") as fh:
+			return bool(RE_MK_EJECTED.search(fh.read(4096)))
+	except OSError:
+		return True
+
+
+def _mk_place(root, r, key, flag):
+	"""`Makefile:12', or the file alone where the flag is put together."""
+	pat = re.compile(r"-D[ \t]*[\"']?" + re.escape(key[2:]) + r"\b"
+	                 if key.startswith("-D") else
+	                 r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])")
+	for name in (*r.files, *r.others) if isinstance(r, MakefileReader) else ():
+		try:
+			with open(os.path.join(root, name), errors="replace") as fh:
+				for n, line in enumerate(fh, 1):
+					if not line.lstrip().startswith("#") and pat.search(line):
+						return f"{name}:{n}"
+		except OSError:
+			continue
+	return r.files[0]
+
+
+def makefile_missing(units, cfg, incflags, root, failed=()):
+	"""What this tree's Makefile compiles with and this build does not.
+
+    [(flag, place, [sources], whether that is all it can matter to, the
+    flag as fmake.toml takes it)].
+
+    Only what can change the program: not a warning, an optimisation, a
+    path or a library, and not a macro that no source of it reads. Two of
+    the three flags of the case this was asked for changed nothing, and
+    a list of them would have buried the third (section 15).
+    """
+	units = [u for u in units if u.lang.unit != "crate" and not u.archive
+	         and not u.lang.resource and not u.prebuilt
+	         and u.rel.endswith(_MK_SOURCE)
+	         and not u.rel.startswith(STATE_DIR + os.sep)]
+	theirs = makefile_commands(root, {u.rel for u in units})
+	if not theirs:
+		return []
+	texts, headers, stands = {}, {}, {}
+
+	def reads(rel, name):
+		"""Whether this file's code has the name, other than to define it."""
+		if rel not in texts:
+			try:
+				with open(os.path.join(root, rel), errors="replace") as fh:
+					texts[rel] = fh.read()
+			except OSError:
+				texts[rel] = ""
+			texts[rel] = [texts[rel], None]
+		kept = texts[rel]
+		if name not in kept[0]:
+			return False
+		if kept[1] is None:
+			kept[1] = set(re.findall(r"[^\W\d]\w*", re.sub(
+			    r"(?m)^[ \t]*#[ \t]*(?:define|undef)[ \t]+\w+", "",
+			    strip_comments(kept[0])[0])))
+		return name in kept[1]
+
+	def own_headers(u):
+		if u.rel not in headers:
+			got, base = [], os.path.realpath(root) + os.sep
+			for dep in parse_depfile(u.dep) or () if u.dep else ():
+				if dep not in stands:
+					stands[dep] = os.path.realpath(os.path.join(root, dep))
+				if stands[dep].startswith(base):
+					got.append(stands[dep][len(base):])
+			if not got:
+				# It did not compile: what it includes, by name.
+				queue = [u.rel]
+				while queue and len(got) < 200:
+					rel = queue.pop()
+					if rel in got:
+						continue
+					got.append(rel)
+					reads(rel, "")
+					for inc in RE_QUOTED_INCLUDE.findall(texts[rel][0]):
+						for d in ("", os.path.dirname(rel), *(
+						        f[2:] for f in incflags
+						        if f.startswith("-I"))):
+							at = os.path.normpath(os.path.join(root, d, inc))
+							if at.startswith(base) and os.path.isfile(at):
+								queue.append(at[len(base):])
+								break
+			headers[u.rel] = got
+		return headers[u.rel]
+	small = cfg.arch in ("i386", "i486", "i586", "i686", "arm", "armhf",
+	                     "armel", "mips", "mipsel", "powerpc")
+	anyway = _MK_DEFAULT | (_MK_DEFAULT_X86 if cfg.arch in (
+	    "x86_64", "i386", "i486", "i586", "i686") else frozenset()) | (
+	    _MK_DEFAULT_X86_64 if cfg.arch == "x86_64" else frozenset())
+	found = {}
+	seen = set()
+	for u in units:
+		if u.rel not in theirs or u.rel in seen:
+			continue
+		seen.add(u.rel)
+		r, words = theirs[u.rel]
+		mine = _mk_meanings(compile_cmd(u, cfg, incflags))
+		for key, flag in _mk_meanings(words).items():
+			# Where this checkout stands is a value for nobody's file.
+			flag = flag.replace(r.top, _MK_UNKNOWN)
+			if key in mine or _MK_UNKNOWN in key or flag in anyway:
+				continue
+			if key in _MK_DIALECT and u.rel not in failed:
+				continue
+			if key.startswith("-D"):
+				name = key[2:]
+				if name in _MK_WIDE:
+					if not small:
+						continue
+				elif _MK_SYSTEM.fullmatch(name):
+					if u.rel not in failed:
+						continue
+				elif not any(reads(h, name) for h in (u.rel, *own_headers(u))):
+					continue
+			elif _MK_UNKNOWN in flag:
+				continue
+			if key.startswith("-include "):
+				at = os.path.normpath(os.path.join(r.dir, flag[9:]))
+				if not os.path.isfile(os.path.join(root, at)):
+					continue
+				flag = "-include " + at
+			found.setdefault((key, flag), (r, []))[1].append(u)
+	out = []
+	for (key, flag), (r, where) in found.items():
+		having = {u.rel for u in where}
+		whole = not any(
+		    u.rel in theirs and u.rel not in having
+		    and key not in _mk_meanings(theirs[u.rel][1])
+		    and (not key.startswith("-D") or any(
+		        reads(h, key[2:]) for h in (u.rel, *own_headers(u))))
+		    for u in units)
+		if key == "-std":
+			whole = len({k[1] for k in found if k[0] == "-std"}) == 1 \
+			    and len({u.cxx for u in units}) == 1
+		paste = flag
+		if key.startswith("-D"):
+			# The number lives in one file, and goes on living there.
+			value = flag.partition("=")[2]
+			at = r.said_by.get(value.strip('"'))
+			if at and value.strip('"'):
+				paste = flag.replace(value.strip('"'), f"$file({at})")
+		out.append((flag, _mk_place(root, r, key, flag),
+		            sorted(having), whole, paste))
+	return out
+
+
+def say_makefile_missing(missing):
+	"""Say what `makefile_missing' found, and what would pass it here."""
+	if not missing:
+		return
+	n = len(missing)
+	where = sorted({re.sub(r":\d+$", "", m[1]) for m in missing})
+	info(f"{where[0] if len(where) == 1 else 'the build files here'} "
+	     f"{'passes' if len(where) == 1 else 'pass'} "
+	     f"{'a flag' if n == 1 else f'{n} flags'} that this build does not, "
+	     f"and {'it' if n == 1 else 'they'} can change what the program does:")
+	shown, rest = capped(missing, 12)
+	for flag, place, rels, whole, _paste in shown:
+		of = "" if whole else f", for {rels[0]}" + (
+		    f" and {len(rels) - 1} more" if len(rels) > 1 else "")
+		note(f"   {flag.replace(_MK_UNKNOWN, '...')}   {place}{of}"
+		     + ("; the value is computed there" if _MK_UNKNOWN in flag
+		        else ""))
+	if rest:
+		note(f"   ... and {rest} more (-v for all)")
+	defines, cflags, std, files = [], [], None, False
+	for _flag, _place, rels, whole, flag in missing:
+		flag = re.sub(r"=.*" + _MK_UNKNOWN + ".*", "=...", flag, flags=re.S)
+		if not whole:
+			files = True
+		elif flag.startswith("-D"):
+			defines.append(flag[2:])
+		elif flag.startswith("-std="):
+			std = flag[5:]
+		else:
+			cflags += flag.split(" ", 1)
+	# A list without a value too: `NAME' is 1, as after -D.
+	said = [f"{key} = [{', '.join(toml_text(v) for v in got)}]"
+	        for key, got in (("defines", defines), ("cflags", cflags)) if got]
+	if std:
+		said.append(f'std = "{std}"')
+	if said:
+		note(f"[project] {', '.join(said)} in {CONF_FILE} "
+		     f"{'passes it' if n == 1 else 'passes them'} here")
+	if files:
+		note(f"{'where' if said else 'as'} only some files get one, @define "
+		     f"NAME=value or @cflags in a comment of the file does it")
+
+
 def forced_header(root, blames, hdrs, given):
 	"""(header, place) the tree's own build includes before every file.
 
@@ -13986,6 +15266,7 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 	# unbuilt go together, and the parallelism only narrows where the
 	# graph says it must. A tree with no module interface never enters
 	# this at all and is compiled exactly as before.
+	cfg.compiled_some = True
 	order = _module_levels(todo)
 	if order is None:
 		names = sorted({m for u in todo
@@ -14823,6 +16104,11 @@ def compile_units(units, cfg, cache, root, incflags, jobs, dry_run,
 			     f"{len(_more)} macro{'s' if len(_more) > 1 else ''} that "
 			     f"this one does not: [project] defines = "
 			     f"[{', '.join(toml_text(d) for d in _more)}] in {CONF_FILE}")
+		_told_of = {d.partition("=")[0] for d in _more}
+		cfg.makefile_said = [m for m in makefile_missing(
+		    units, cfg, incflags, root, {u.rel for u, _e in failures})
+		    if m[0][2:].partition("=")[0] not in _told_of]
+		say_makefile_missing(cfg.makefile_said)
 		# One line for all of them. A vendored library with its own include
 		# layout produces a group per header -- thorvg gave ten -- and
 		# collecting them by hand to re-run is work fmake has already done.
@@ -26365,6 +27651,18 @@ def build_with(args, root, state, cache, _bootstrapping, _after_mirage):
 	# would think to look for.
 	if not args.widen_all:
 		cache.data["units"] = sorted(r for r in units if r not in broken)
+
+	# Once for each set of flags, where a build has compiled something: a
+	# reader who has decided against one is not told again by every edit.
+	# --explain is asked, and always answers.
+	if (not args.dry_run and not args.quiet and cfg.makefile_said is None
+	        and (cfg.compiled_some or args.explain or args.eject)):
+		_said = cache.data.setdefault("makefile-flags", {})
+		_found = makefile_missing(built_units, cfg, incflags, root)
+		if (args.explain or args.eject
+		        or any(m[0] not in _said for m in _found)):
+			say_makefile_missing(_found)
+		_said.update((m[0], 1) for m in _found)
 
 	if args.eject:
 		emit = eject_ninja if args.eject == "ninja" else eject_make
