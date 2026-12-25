@@ -336,11 +336,11 @@ is not in the sources.
 | Which programs ship | **Sometimes** — every program does, a module never does, and a program under `example/` does not | `@install no`, `@install yes`, `[target.*] install` |
 | A file standing in for libc | **Reported, never guessed** — yours is linked and said, a vendored one is refused, and one beside another program's `main()` is that program's alone | `@interpose`, `@kind module`, `[project] exclude` |
 | Other generated sources | **Never** — a generator is a command nobody can infer | `[generate.*]`, `@rule`, `fmake.mk` |
-| A macro the build injects | **Never** — `-DVERSION=...` is not in the sources; where a CMake, qmake, meson, autoconf or make file of the tree passes it, the error quotes that line, and a macro that a Makefile passes and the build does without is reported | `[project] defines`, `$file(VERSION)` |
+| A macro the build injects | **Never** — `-DVERSION=...` is not in the sources; where a CMake, qmake, meson, autoconf or make file of the tree passes it, the error quotes that line, and a macro that such a file passes and the build does without is reported | `[project] defines`, `$file(VERSION)` |
 | Public headers to install | **Never** — which headers are API is a decision | `@headers` |
 | A published version and `.pc` | **Never** — a version is chosen, not discovered | `@version`, `[target.*] version` |
 | A cross toolchain | **Never** — the compiler is a choice about the target | `[toolchain]`, `$CC` |
-| Language standard and flags | **Never for the choice** — the defaults are fmake's, not yours; a flag of the tree's own Makefile that can change what the program does, `-ffp-contract=off` or `-fwrapv`, is reported with the line to paste | `@std`, `[project] cflags` |
+| Language standard and flags | **Never for the choice** — the defaults are fmake's, not yours; a flag of the tree's own Makefile, CMakeLists.txt, meson.build or qmake file that can change what the program does, `-ffp-contract=off` or `-fwrapv`, is reported with the line to paste | `@std`, `[project] cflags` |
 
 Two things worth reading off that table rather than the prose. The
 **Never** rows are all facts that are *decisions* — what to publish, what

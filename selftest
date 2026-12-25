@@ -51085,6 +51085,124 @@ c.o: c.c
 
 
 @case
+def a_source_compiled_twice_has_the_flags_of_both(t):
+	"""libtomcrypt's aes_enc.o is aes.c with a macro that takes half of it
+	out. Said for the file, it would break the other object made of it."""
+	t.write("aes.c", "#ifdef KEEP\n#endif\n#ifndef ENC_ONLY\n"
+	        "int aes(void) { return 0; }\n#endif\n")
+	t.write("main.c", "int aes(void);\nint main(void) { return aes(); }\n")
+	t.write("Makefile", """
+p: main.o aes_enc.o aes.o
+	$(CC) -o $@ $^
+aes_enc.o: aes.c
+	$(CC) -DKEEP -DENC_ONLY -c aes.c -o aes_enc.o
+aes.o: aes.c
+	$(CC) -DKEEP -c aes.c -o aes.o
+""")
+	r = t.fmake()
+	out = r.stdout + r.stderr
+	check("-DKEEP   Makefile:4" in out, f"what both pass is not said: {out}")
+	check("ENC_ONLY" not in out, f"what one passes is: {out}")
+	os.unlink(os.path.join(t.dir, "Makefile"))
+	t.write("build/CMakeCache.txt", "")
+	t.write("build/compile_commands.json", json.dumps([
+	    {"directory": os.path.join(t.dir, "build"), "file": "../aes.c",
+	     "command": f"cc {flags} -c ../aes.c"}
+	    for flags in ("-DKEEP -DENC_ONLY", "-DKEEP")]))
+	r = t.fmake("--explain")
+	out = r.stdout + r.stderr
+	check("-DKEEP" in out and "ENC_ONLY" not in out,
+	      f"a configured directory's is not the same: {out}")
+
+
+@case
+def flags_of_a_build_file_nobody_configured_are_reported(t):
+	"""CMakeLists.txt, meson.build and a qmake file: what stands outside
+	every condition is read, and the rest is not guessed at."""
+	source = ("".join(f"#ifdef {n}\n#endif\n" for n in (
+	    "ALWAYS", "MAYBE", "NEVER", "ELSE", "LIMIT", "NAME", "HERE", "FOUND"))
+	    + "int main(void) { return 0; }\n")
+
+	def told(name, text, more=(), into="a.c"):
+		t.write(into, source)
+		t.write(name, text)
+		for n, x in more:
+			t.write(n, x)
+		r = t.fmake("--explain")
+		os.unlink(os.path.join(t.dir, name))
+		return r.stdout + r.stderr
+	out = told("CMakeLists.txt", """
+cmake_minimum_required(VERSION 3.10)
+project(p VERSION 1.2 LANGUAGES C)
+option(MAYBE "whoever configures it says" ON)
+add_definitions(-DALWAYS)       # add_definitions(-DNEVER)
+#[[ add_definitions(-DNEVER)
+]]
+if(MAYBE)
+  add_definitions(-DMAYBE)
+endif()
+if(FALSE)
+  add_definitions(-DNEVER)
+else()
+  add_definitions(-DELSE)
+endif()
+find_package(Foo)
+add_compile_options(-ffp-contract=off $<$<CONFIG:Debug>:-fwrapv>)
+set(LIMITS "LIMIT=5")
+add_executable(p a.c)
+target_compile_definitions(p PRIVATE ${LIMITS} NAME="${PROJECT_VERSION}"
+                           FOUND="${Foo_VERSION}" INTERFACE NEVER)
+add_subdirectory(sub)
+""", [("sub/CMakeLists.txt", "add_definitions(-DHERE)\n")])
+	for want in ("-DALWAYS   CMakeLists.txt:4", "-DELSE   CMakeLists.txt:13",
+	             "-ffp-contract=off   CMakeLists.txt:16", "-DLIMIT=5   ",
+	             '-DNAME="1.2"   CMakeLists.txt:19',
+	             "-DFOUND=\"...\"   CMakeLists.txt:20; the value is"):
+		check(want in out, f"cmake: no {want}: {out}")
+	for no in ("-DMAYBE", "-DNEVER", "-DHERE", "-fwrapv"):
+		check(no not in out, f"cmake: {no} is said: {out}")
+
+	out = told("meson.build", """
+project('p', 'c', version: '1.2')
+add_project_arguments('-DALWAYS', '-ffp-contract=off', language: 'c')
+add_project_arguments('-DNEVER', language: 'cpp')
+if get_option('maybe')
+  add_project_arguments('-DMAYBE', language: 'c')
+endif
+args = ['-DLIMIT=5']   # '-DNEVER'
+args += '-DFOUND="@0@"'.format(meson.project_version())
+srcs = files('a.c')
+executable('p', srcs, c_args: args + ['-DELSE'], install: true)
+add_project_arguments('-DHERE=' + get_option('here'), language: 'c')
+""")
+	for want in ("-DALWAYS   meson.build:2", "-ffp-contract=off   meson.build:2",
+	             "-DLIMIT=5   meson.build:7", "-DELSE   meson.build:10",
+	             '-DFOUND="1.2"   meson.build:8\n',
+	             "-DHERE=...   meson.build:11; the value is"):
+		check(want in out, f"meson: no {want}: {out}")
+	for no in ("-DMAYBE", "-DNEVER"):
+		check(no not in out, f"meson: {no} is said: {out}")
+
+	os.unlink(os.path.join(t.dir, "a.c"))
+	out = told("p.pro", """
+DEFINES += ALWAYS \\
+           LIMIT=5   # NEVER
+win32 {
+	DEFINES += NEVER
+}
+maybe:DEFINES += MAYBE
+QMAKE_CFLAGS += -ffp-contract=off
+include(more.pri)
+SOURCES += src/b.c
+""", [("more.pri", "DEFINES += HERE\n")], "src/b.c")
+	for want in ("-DHERE   more.pri:1", "-DALWAYS   p.pro:1", "-DLIMIT=5   p.pro:2",
+	             "-ffp-contract=off   p.pro:7"):
+		check(want in out, f"qmake: no {want}: {out}")
+	for no in ("-DMAYBE", "-DNEVER"):
+		check(no not in out, f"qmake: {no} is said: {out}")
+
+
+@case
 def a_failing_build_is_told_all_the_makefile_passes(t):
 	"""qiv stopped on one macro after another, a build for each."""
 	t.write("VERSION", "1.02\n")

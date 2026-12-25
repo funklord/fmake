@@ -13238,7 +13238,10 @@ class MakefileReader:
 			if rel.startswith(self.top + os.sep):
 				rel = rel[len(self.top) + 1:]
 			if _MK_UNKNOWN not in rel:
-				out.setdefault(rel, [here, plus, rest])
+				if rel in out:
+					out[rel][2] = _mk_shared(out[rel][2], rest)
+				else:
+					out[rel] = [here, plus, rest]
 
 	def submake(self, words, here, out):
 		"""A make in another directory of the tree, with what it is told."""
@@ -13366,6 +13369,16 @@ def _mk_meanings(words):
 	return out
 
 
+def _mk_shared(words, more):
+	"""What two compiles of one source both pass: libtomcrypt's aes_enc.o is
+    aes.c with a macro that takes half of it out, and is no advice for the
+    other object made of it."""
+	mine, theirs = _mk_meanings(words), _mk_meanings(more)
+	if all(theirs.get(k) == flag for k, flag in mine.items()):
+		return words
+	return [flag for k, flag in mine.items() if theirs.get(k) == flag]
+
+
 class ConfiguredCommands:
 	"""What `makefile_missing' asks of a reader, for a build directory that
     meson or cmake wrote its compile commands in. Those are exact."""
@@ -13389,16 +13402,518 @@ class ConfiguredCommands:
 				words = [os.path.relpath(os.path.join(at, w), self.top)
 				         if before == "-include" else w
 				         for before, w in zip([""] + words, words)]
-				out.setdefault(rel, words)
+				out[rel] = _mk_shared(out[rel], words) if rel in out else words
 		except (OSError, ValueError, KeyError, TypeError, AttributeError):
 			return {}
 		return out
 
 
+# What a CMakeLists.txt, meson.build or qmake file of a tree nobody has
+# configured says in so many words. Read from the top, and only what stands
+# outside every condition, loop and function: the rest depends on what the
+# configure step would find.
+
+RE_CMAKE_TOKEN = re.compile(
+    r'#\[(?P<eq>=*)\[.*?\](?P=eq)\]|#[^\n]*|\[(?P<br>=*)\[.*?\](?P=br)\]'
+    r'|"(?:\\.|[^"\\])*"|[()]|(?:\\.|"(?:\\.|[^"\\\n])*"|[^\s()"#\\])+', re.S)
+RE_CMAKE_REF = re.compile(r"\$\{([\w.+/-]+)\}")
+_CMAKE_BLOCKS = {"if": "endif", "foreach": "endforeach", "while": "endwhile",
+                 "function": "endfunction", "macro": "endmacro",
+                 "block": "endblock"}
+_CMAKE_PLATFORM = {"linux": {"UNIX": True, "MSVC": False, "WIN32": False,
+                             "APPLE": False, "MINGW": False, "ANDROID": False,
+                             "CYGWIN": False, "IOS": False}}
+_CMAKE_SCOPES = frozenset(("PRIVATE", "PUBLIC", "INTERFACE", "BEFORE", "AFTER",
+                           "SYSTEM"))
+_CMAKE_KINDS = frozenset(("STATIC", "SHARED", "MODULE", "OBJECT", "WIN32",
+                          "MACOSX_BUNDLE", "EXCLUDE_FROM_ALL"))
+RE_MESON_TOKEN = re.compile(
+    r"#[^\n]*|(?P<f>f?)'''(?P<long>.*?)'''|(?P<g>f?)'(?P<text>(?:\\.|[^'\\\n])*)'"
+    r"|(?P<name>[A-Za-z_]\w*)|(?P<nl>\n)|[+=!<>]=|\S", re.S)
+
+
+class WrittenFlags:
+	"""What `makefile_missing' asks of a reader, for one such file. One is
+    made for each directory, with `words' for every source in it and `own'
+    for those of a target: {source: {target: [words]}}."""
+
+	def __init__(self, root, name):
+		self.files, self.said_by = [name], {}
+		self.dir = os.path.dirname(name)
+		self.top = os.path.realpath(root)
+		self.words, self.own = {"c": [], "cpp": []}, {}
+
+	def give(self, words, langs=("c", "cpp")):
+		for lang in langs:
+			self.words[lang] += words
+
+	def give_target(self, target, sources, words=()):
+		for rel in sources:
+			self.own.setdefault(rel, {}).setdefault(target, []).extend(words)
+
+	def rel(self, name):
+		return os.path.normpath(os.path.join(self.dir, name))
+
+	def of(self, rel):
+		lang = "c" if rel.endswith((".c", ".m")) else "cpp"
+		# Compiled for two targets, it has what both of them pass.
+		first, *more = list(self.own.get(rel, {}).values()) or [[]]
+		return self.words[lang] + [w for w in first
+		                           if all(w in m for m in more)]
+
+
+def _written_text(root, name):
+	try:
+		with open(os.path.join(root, name), errors="replace") as fh:
+			return fh.read(4 << 20)
+	except OSError:
+		return None
+
+
+def _cmake_commands(text):
+	"""[(command, [(word, whether it was quoted)])] of a CMakeLists.txt."""
+	out, name, args, depth = [], None, [], 0
+	for m in RE_CMAKE_TOKEN.finditer(text):
+		tok = m.group(0)
+		if tok[0] == "#":
+			continue
+		if tok == "(":
+			depth += 1
+			if depth > 1:
+				args.append((tok, False))
+			else:
+				args = []
+		elif tok == ")":
+			depth = max(depth - 1, 0)
+			if depth:
+				args.append((tok, False))
+			elif name:
+				out.append((name.lower(), args))
+				name = None
+		elif not depth:
+			name = tok
+		elif tok[0] == '"':
+			args.append((re.sub(r"\\\n", "", tok[1:-1]), True))
+		else:
+			args.append((tok, False))
+	return out
+
+
+def _cmake_condition(args, values):
+	"""True, False, or None where only a configure step can tell."""
+	words = [arg[0] for arg in args]
+	turned = words[:1] == ["NOT"]
+	if turned:
+		words = words[1:]
+	known = {**_CMAKE_PLATFORM.get(sys.platform, {}), "TRUE": True, "ON": True,
+	         "1": True, "FALSE": False, "OFF": False, "0": False}
+	if len(words) != 1 or words[0] not in known or words[0] in values:
+		return None
+	return known[words[0]] != turned
+
+
+def _cmake_written(root, name="CMakeLists.txt", outer=None, values=None,
+                   seen=None):
+	"""[WrittenFlags] of a CMakeLists.txt and the directories it adds."""
+	seen = set() if seen is None else seen
+	text = _written_text(root, name)
+	if text is None or name in seen or len(seen) > 400:
+		return []
+	seen.add(name)
+	r = WrittenFlags(root, name)
+	out = [r]
+	if outer:
+		r.words = {k: list(v) for k, v in outer.words.items()}
+		r.files += [f for f in outer.files if f not in r.files]
+	values = dict(values or {})
+	targets, stack = {}, []
+
+	def expand(word):
+		for _ in range(8):
+			more = RE_CMAKE_REF.sub(
+			    lambda m: values.get(m.group(1), _MK_UNKNOWN), word)
+			if more == word or len(more) > 1 << 16:
+				break
+			word = more
+		if "$" in word:
+			# $<...> and $ENV{...}: for the generator to answer.
+			word = re.sub(r"\$.*", _MK_UNKNOWN, word, flags=re.S)
+		return re.sub(r"\\(.)", r"\1", word, flags=re.S)
+
+	def listed(args):
+		got = []
+		for word, quoted in args:
+			word = expand(word)
+			got += [word] if quoted and ";" not in word else \
+			    [w for w in word.split(";") if w]
+		return got
+
+	def defines(words):
+		return ["-D" + (w[2:] if w.startswith("-D") else w)
+		        for w in words if w and not w.startswith(_MK_UNKNOWN)]
+	for command, args in _cmake_commands(text):
+		if command in _CMAKE_BLOCKS:
+			taken = _cmake_condition(args, values) if command == "if" else None
+			stack.append([command, taken, taken])
+			continue
+		if command in ("else", "elseif") and stack:
+			top = stack[-1]
+			# `before' is whether a branch above was taken.
+			before = top[2]
+			now = True if command == "else" else _cmake_condition(args, values)
+			top[1] = (False if before else now if before is False else
+			          False if now is False else None)
+			top[2] = (True if before or top[1] else
+			          None if before is None or now is None else False)
+			continue
+		if command in _CMAKE_BLOCKS.values():
+			if stack:
+				stack.pop()
+			continue
+		if any(taken is False for _, taken, _ in stack):
+			continue
+		sure = all(taken for _, taken, _ in stack)
+		words = listed(args)
+		if command in ("set", "unset", "list", "string", "option",
+		               "file", "get_filename_component"):
+			# What is set in a branch is known to be not known.
+			at = 0 if command in ("set", "unset", "option") else 1
+			var = words[at] if len(words) > at else ""
+			if command == "string" or command == "get_filename_component":
+				for w in words:
+					values.pop(w, None)
+				continue
+			if "CACHE" in words and command == "set":
+				# Whoever configures it chooses, unless they do not.
+				words = words[:words.index("CACHE")]
+			value = _MK_UNKNOWN
+			if sure and command == "set" and len(words) > 1:
+				value = ";".join(w for w in words[1:] if w != "PARENT_SCOPE")
+			elif sure and command == "list" and words[:1] == ["APPEND"]:
+				value = ";".join(w for w in (values.get(var, ""), *words[2:])
+				                 if w)
+			elif command == "option" or command == "unset":
+				values.pop(var, None)
+				continue
+			elif command in ("file", "list") and var in values and words[0] in (
+			        "LENGTH", "FIND", "GET", "JOIN", "READ", "STRINGS"):
+				continue
+			values[var] = value
+			continue
+		if not sure:
+			if command in ("return",):
+				break
+			continue
+		if command == "return":
+			break
+		if command == "project":
+			if "VERSION" in words[1:-1]:
+				v = words[words.index("VERSION") + 1]
+				values["PROJECT_VERSION"] = values["CMAKE_PROJECT_VERSION"] = v
+				for part, n in zip(v.split("."), ("MAJOR", "MINOR", "PATCH",
+				                                  "TWEAK")):
+					values["PROJECT_VERSION_" + n] = part
+			if words:
+				values["PROJECT_NAME"] = words[0]
+				values.setdefault("CMAKE_PROJECT_NAME", words[0])
+				if "PROJECT_VERSION" in values:
+					values[words[0] + "_VERSION"] = values["PROJECT_VERSION"]
+		elif command == "add_definitions":
+			r.give([w for w in words if w[:1] == "-"])
+		elif command == "add_compile_definitions":
+			r.give(defines(words))
+		elif command == "add_compile_options":
+			r.give(words)
+		elif command in ("add_executable", "add_library") and words:
+			if not {"ALIAS", "IMPORTED", "INTERFACE"} & set(words[1:3]):
+				targets[words[0]] = [r.rel(w) for w in words[1:]
+				                     if w not in _CMAKE_KINDS
+				                     and _MK_UNKNOWN not in w]
+				r.give_target(words[0], targets[words[0]])
+		elif command == "target_sources" and words[:1] and \
+		        words[0] in targets:
+			more = [r.rel(w) for w in words[1:] if w not in _CMAKE_SCOPES
+			        and _MK_UNKNOWN not in w]
+			targets[words[0]] += more
+			r.give_target(words[0], more)
+		elif command in ("target_compile_definitions",
+		                 "target_compile_options") and \
+		        words[:1] and words[0] in targets:
+			scope, mine = "PRIVATE", []
+			for w in words[1:]:
+				if w in _CMAKE_SCOPES:
+					scope = w if w in ("PRIVATE", "PUBLIC", "INTERFACE") \
+					    else scope
+				elif scope != "INTERFACE":
+					mine.append(w)
+			r.give_target(words[0], targets[words[0]], defines(mine)
+			              if command.endswith("definitions") else mine)
+		elif command == "add_subdirectory" and words and \
+		        _MK_UNKNOWN not in words[0] and not os.path.isabs(words[0]):
+			at = r.rel(words[0])
+			if not at.startswith(".."):
+				out += _cmake_written(root, os.path.join(at, "CMakeLists.txt"),
+				                      r, values, seen)
+	for lang, var in (("c", "CMAKE_C_FLAGS"), ("cpp", "CMAKE_CXX_FLAGS")):
+		r.give(values.get(var, "").replace(";", " ").split(), (lang,))
+		std = values.get(var.replace("FLAGS", "STANDARD"), "")
+		if std.isdigit():
+			plain = values.get(var.replace("FLAGS", "EXTENSIONS"), "").upper() \
+			    in ("OFF", "0", "NO", "FALSE")
+			r.give([f"-std={'c' if plain else 'gnu'}"
+			        f"{'++' if lang == 'cpp' else ''}{std}"], (lang,))
+	return out
+
+
+def _meson_statements(text):
+	"""[[token]] of a meson.build: a string is (its text, whether anything
+    is filled in), anything else is itself."""
+	out, one, depth = [], [], 0
+	for m in RE_MESON_TOKEN.finditer(text):
+		tok = m.group(0)
+		if tok[0] == "#":
+			continue
+		if m.group("nl"):
+			if not depth and one:
+				out.append(one)
+				one = []
+			continue
+		if m.group("text") is not None:
+			one.append((re.sub(r"\\(['\\])", r"\1", m.group("text")),
+			            bool(m.group("g"))))
+			continue
+		if m.group("long") is not None:
+			one.append((m.group("long"), bool(m.group("f"))))
+			continue
+		depth += tok in "([{"
+		depth -= tok in ")]}"
+		one.append(tok)
+	return out + ([one] if one else [])
+
+
+def _meson_arguments(tokens):
+	"""The arguments of a call, [(keyword or "", [token])], split at the
+    commas that are its own."""
+	out, one, depth = [], [], 0
+	for tok in tokens:
+		if isinstance(tok, str):
+			if tok == "," and not depth:
+				out.append(one)
+				one = []
+				continue
+			depth += tok in "([{"
+			depth -= tok in ")]}"
+		one.append(tok)
+	out.append(one)
+	return [(a[0], a[2:]) if len(a) > 2 and a[1] == ":"
+	        and isinstance(a[0], str) else ("", a) for a in out if a]
+
+
+def _meson_words(tokens, values):
+	"""The strings that an expression is a list of. What is not a string or
+    a variable of them is left out: it is for meson to find."""
+	out, i = [], 0
+
+	def past(i):
+		"""Where the expression that has token i goes on to a comma or its
+        end, or to a `+', which is always further on."""
+		depth, start = 0, i
+		while i < len(tokens):
+			t = tokens[i]
+			if isinstance(t, str):
+				if t in ("(", "[", "{"):
+					depth += 1
+				elif t in (")", "]", "}"):
+					if not depth:
+						break
+					depth -= 1
+				elif t in (",", "+") and not depth and i > start:
+					break
+			i += 1
+		return max(i, start + 1)
+	while i < len(tokens):
+		tok = tokens[i]
+		after = tokens[i + 1] if i + 1 < len(tokens) else None
+		if isinstance(tok, tuple):
+			text = re.sub(r"@\w+@", _MK_UNKNOWN, tok[0]) \
+			    if tok[1] or after == "." else tok[0]
+			if after in (".", "+"):
+				# '-DVERSION="@0@"'.format(...) and '-DDIR=' + dir: the name
+				# is known, and all that a method makes of a text is not.
+				if text.startswith("-D") and "=" in text:
+					out.append(text if _MK_UNKNOWN in text and after == "."
+					           else text.partition("=")[0] + "=" + _MK_UNKNOWN)
+				i = past(i)
+				# What a text is added to is one text with it.
+				while after == "+" and tokens[i:i + 1] == ["+"]:
+					i = past(i + 1)
+				continue
+			if after in ("==", "!=", "?", "in", "["):
+				i = past(i)
+				continue
+			out.append(text)
+		elif tok in ("(", "{", "not") or re.match(r"\w", tok) and after in (
+		        "(", ".", "[", "?", "==", "!=", "in", "/", "and", "or"):
+			i = past(i)
+			continue
+		elif tok in values:
+			out += values[tok]
+		i += 1
+	return out
+
+
+def _meson_written(root, name="meson.build", outer=None, values=None,
+                   seen=None):
+	"""[WrittenFlags] of a meson.build and the directories it goes to."""
+	seen = set() if seen is None else seen
+	text = _written_text(root, name)
+	if text is None or name in seen or len(seen) > 400:
+		return []
+	seen.add(name)
+	r = WrittenFlags(root, name)
+	out = [r]
+	# Variables and arguments are the project's, whichever file they are in.
+	values = {} if values is None else values
+	if outer:
+		r.words = outer.words
+		r.files += [f for f in outer.files if f not in r.files]
+	depth = 0
+	for st in _meson_statements(text):
+		first = st[0]
+		if first in ("if", "foreach"):
+			depth += 1
+			continue
+		if first in ("endif", "endforeach"):
+			depth -= 1
+			continue
+		if first in ("elif", "else") or not isinstance(first, str):
+			continue
+		if len(st) > 2 and st[1] in ("=", "+="):
+			if depth:
+				# Whether it is so is for the condition to say.
+				if st[1] == "=":
+					values.pop(first, None)
+				continue
+			rest = st[2:]
+			got = _meson_words(rest[2:-1] if rest[0] == "files"
+			                   and rest[1:2] == ["("] else rest, values)
+			if rest[0] == "files":
+				got = [os.path.join(os.sep, r.rel(w)) for w in got]
+			values[first] = (values.get(first, []) if st[1] == "+=" else []) \
+			    + got
+			st = rest
+			first = st[0]
+		if depth or len(st) < 3 or st[1] != "(" or not isinstance(first, str):
+			continue
+		end = len(st) - st[::-1].index(")") - 1 if ")" in st else len(st)
+		args = _meson_arguments(st[2:end])
+		named = dict(args)
+		plain = [w for k, a in args if not k for w in _meson_words(a, values)]
+		if first == "project":
+			for w in _meson_words(named.get("default_options", []), values):
+				lang, _, std = w.partition("_std=")
+				if lang in r.words and std and std != "none" and "," not in std:
+					r.give(["-std=" + std], (lang,))
+		elif first in ("add_project_arguments", "add_global_arguments"):
+			langs = _meson_words(named.get("language", []), values)
+			r.give(plain, [x for x in ("c", "cpp") if x in langs])
+		elif first == "subdir" and len(plain) == 1:
+			at = r.rel(plain[0])
+			if not at.startswith(".."):
+				out += _meson_written(root, os.path.join(at, "meson.build"), r,
+				                      values, seen)
+		elif first in ("executable", "library", "static_library",
+		               "shared_library", "both_libraries", "shared_module"):
+			sources = plain[1:] + _meson_words(named.get("sources", []), values)
+			sources = [w[1:] if os.path.isabs(w) else r.rel(w) for w in sources]
+			for key, ends in (("c_args", (".c",)),
+			                  ("cpp_args", (".cpp", ".cc", ".cxx"))):
+				r.give_target(plain[0] if plain else "",
+				              [s for s in sources if s.endswith(ends)],
+				              _meson_words(named.get(key, []), values))
+	return out
+
+
+def _qmake_written(root, name, outer=None):
+	"""[WrittenFlags] of a qmake project file, for the whole directory, with
+    those that it includes."""
+	text = _written_text(root, name)
+	if text is None or outer and (name in outer.files
+	                              or len(outer.files) > 100):
+		return []
+	r, depth = outer or WrittenFlags(root, name), 0
+	if outer:
+		outer.files.append(name)
+	text = re.sub(r"#[^\n]*", "", text)
+	for line in re.sub(r"\\[ \t]*\n", " ", text).split("\n"):
+		m = re.match(r"\s*(DEFINES|QMAKE_CFLAGS|QMAKE_CXXFLAGS)\s*\+=(.*)", line)
+		if m and not depth:
+			rest = re.sub(r"\$\$(?:\{[^}]*\}|\[[^]]*\]|\w+(?:\([^)]*\))?)",
+			              _MK_UNKNOWN, m.group(2))
+			try:
+				words = shlex.split(rest)
+			except ValueError:
+				words = []
+			if m.group(1) == "DEFINES":
+				r.give(["-D" + w.replace("\\", "") for w in words
+				        if not w.startswith(_MK_UNKNOWN)])
+			else:
+				r.give(words, ("c",) if m.group(1) == "QMAKE_CFLAGS"
+				       else ("cpp",))
+			continue
+		m = re.match(r"\s*include\(\s*((?:\$\$PWD/)?[\w./+-]+)\s*\)\s*$", line)
+		if m and not depth:
+			at = os.path.join(os.path.dirname(name),
+			                  m.group(1).removeprefix("$$PWD/"))
+			_qmake_written(root, os.path.normpath(at), r)
+		depth = max(depth + line.count("{") - line.count("}"), 0)
+	return [r]
+
+
+def written_commands(root, rels):
+	"""As `makefile_commands', for the sources that no Makefile and no
+    configured directory speaks for."""
+	out = {}
+	readers = []
+	if os.path.isfile(os.path.join(root, "CMakeLists.txt")):
+		readers = _cmake_written(root)
+	if not readers and os.path.isfile(os.path.join(root, "meson.build")):
+		readers = _meson_written(root)
+	if not readers:
+		dirs = set()
+		for d in {os.path.dirname(rel) for rel in rels}:
+			while d not in dirs:
+				dirs.add(d)
+				d = os.path.dirname(d)
+		for d in sorted(dirs):
+			try:
+				names = [n for n in os.listdir(os.path.join(root, d))
+				         if n.endswith(".pro")]
+			except OSError:
+				continue
+			if len(names) == 1:
+				readers += _qmake_written(root, os.path.join(d, names[0]))
+	own = {}
+	for r in readers:
+		for rel in r.own:
+			own.setdefault(rel, []).append(r)
+	near = {r.dir: r for r in readers}
+	for rel in rels:
+		if len(own.get(rel, ())) == 1:
+			out[rel] = own[rel][0], own[rel][0].of(rel)
+			continue
+		d = os.path.dirname(rel)
+		while d and d not in near:
+			d = os.path.dirname(d)
+		if d in near:
+			out[rel] = near[d], near[d].of(rel)
+	return out
+
+
 def makefile_commands(root, rels):
 	"""{source: (what says it, the words it is compiled with)} for those of
     `rels' that this tree's own build compiles: a directory it configured,
-    or else a Makefile."""
+    or else a Makefile, or else what its build files say outright."""
 	out, readers = {}, {}
 	budget = [_MK_STEPS]
 	try:
@@ -13474,6 +13989,7 @@ def makefile_commands(root, rels):
 				take(d)
 	except (_MakeTooMuch, RecursionError):
 		pass
+	out.update(written_commands(root, left))
 	return out
 
 
@@ -13490,8 +14006,15 @@ def _mk_place(root, r, key, flag):
 	exact = re.compile(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])")
 	named = re.compile(r"-D[ \t]*[\"']?" + re.escape(key[2:]) + r"\b") \
 	    if key.startswith("-D") else None
+	if named and isinstance(r, WrittenFlags):
+		# CMake and qmake have a macro without its -D, and an option() or a
+		# set() of the name is not what passes it.
+		head = r"^(?!\s*(?i:option|set)\s*\().*(?:(?<!\w)|-D)"
+		exact = re.compile(head + re.escape(flag[2:]) + r"(?![\w=])")
+		named = re.compile(head + re.escape(key[2:]) + r"(?!\w)")
 	first = None
-	for name in (*r.files, *r.others) if isinstance(r, MakefileReader) else ():
+	for name in () if isinstance(r, ConfiguredCommands) else (
+	        *r.files, *getattr(r, "others", ())):
 		try:
 			with open(os.path.join(root, name), errors="replace") as fh:
 				for n, line in enumerate(fh, 1):
@@ -13634,8 +14157,16 @@ def makefile_missing(units, cfg, incflags, root, failed=()):
 			at = r.said_by.get(value.strip('"'))
 			if at and value.strip('"'):
 				paste = flag.replace(value.strip('"'), f"$file({at})")
-		out.append((flag, _mk_place(root, r, key, flag),
-		            sorted(having), whole, paste))
+		place = _mk_place(root, r, key, flag)
+		if _MK_UNKNOWN in flag and isinstance(r, WrittenFlags) \
+		        and ":" in place:
+			# `"@0@"'.format(meson.project_version()) is text further up.
+			at, _, n = place.rpartition(":")
+			line = _written_text(root, at).split("\n")[int(n) - 1]
+			got = _fixed_define(key[2:], place, line, root)
+			if got:
+				flag = paste = "-D" + got
+		out.append((flag, place, sorted(having), whole, paste))
 	return out
 
 

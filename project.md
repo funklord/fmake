@@ -53195,6 +53195,18 @@ the compiler says so.
 `compile_commands.json`. They were read for a failing build only (section 723),
 and are compared in the same way now.
 
+**A `CMakeLists.txt`, `meson.build` or qmake file nobody has configured** is read
+for the sources that no Makefile and no configured directory speaks for
+(`written_commands`). Nearly all in them hangs on what a configure step would
+find, so only what stands outside every condition, loop and function is
+taken, and what an option or a probe decides is not guessed at. That leaves the
+project's own definitions and options, a target's for its sources, the variables
+that have one text, and the directories and files that are gone to by name. A
+condition is answered for the platform alone (`if(MSVC) ... else()`). 
+**A source that is compiled more than once has what every compile of it passes**,
+in all of the readers (`_mk_shared`). libtomcrypt's `aes_enc.o` is `aes.c` with a
+macro that takes half of it out. Offered for the file, it would break the other.
+
 **Measured against `make -n`**, in throwaway machines and after configure where
 there is one: 44 released programs, git, redis, tmux and libtomcrypt among them,
 2394 sources. For 2337 every flag it reports is the one make passes, 55 it does
@@ -53203,11 +53215,19 @@ not see, 44 of them zstd's, and two are wrong: redis compiles
 that directory's own Makefile was believed. The line names that file.
 Of 300 sources with 150 headers each it takes 0.4 s of processor time.
 
+Measured the same way against the compile commands of cmake and meson, over 16
+programs and 528 sources, foot, dav1d, taglib and brotli among them: 650 flags
+read and none wrong. 1577 are not seen, as a probe or an option decides them or
+cmake and meson add them on their own: of brotli, json-c and snappy nothing is
+reported. Whoever wants those configures the tree, and has them exactly.
+
 Built bare with it, qiv is told its 25 flags at once, Lua `LUA_USE_LINUX`, without
 which it builds and cannot load a module, and mg `HAVE_PTY_H`, for a missing
 `openpty` that nothing answered before.
 
 Cases `flags_the_makefile_passes_are_reported`,
 `flags_a_configured_directory_passes_are_reported`,
-`a_flag_the_makefile_gives_one_file_names_it` and
+`a_flag_the_makefile_gives_one_file_names_it`,
+`flags_of_a_build_file_nobody_configured_are_reported`,
+`a_source_compiled_twice_has_the_flags_of_both` and
 `a_failing_build_is_told_all_the_makefile_passes`.
